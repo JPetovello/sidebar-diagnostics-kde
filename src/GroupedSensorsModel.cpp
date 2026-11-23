@@ -1,5 +1,7 @@
 #include "GroupedSensorsModel.h"
 #include "LocalSensors.h"
+#include "GraphPreferences.h"
+#include "GraphValues.h"
 #include "MonitoringPreferences.h"
 
 #include <QTimer>
@@ -38,8 +40,10 @@ QString networkDevice(const QString &id)
 
 GroupedSensorsModel::GroupedSensorsModel(QAbstractItemModel *source,
                                          MonitoringPreferences *preferences,
+                                         GraphPreferences *graphPreferences,
                                          QObject *parent)
-    : QAbstractListModel(parent), m_source(source), m_preferences(preferences)
+    : QAbstractListModel(parent), m_source(source), m_preferences(preferences),
+      m_graphPreferences(graphPreferences)
 {
     connect(source, &QAbstractItemModel::rowsInserted, this,
             [this]() { queueRefresh(); });
@@ -51,6 +55,10 @@ GroupedSensorsModel::GroupedSensorsModel(QAbstractItemModel *source,
             [this]() { queueRefresh(); });
     connect(preferences, &MonitoringPreferences::changed, this,
             [this]() { queueRefresh(); });
+    if (m_graphPreferences) {
+        connect(m_graphPreferences, &GraphPreferences::changed, this,
+                [this]() { queueRefresh(); });
+    }
     refresh();
 }
 
@@ -182,9 +190,18 @@ QVector<GroupedSensorsModel::Group> GroupedSensorsModel::collectGroups() const
             metric.insert(QStringLiteral("deviceHeader"), deviceHeader);
             group.metrics.append(metric);
             group.metricIds.append(id);
-            // The first numeric reading is used for a compact section sparkline.
-            if (group.summaryHistory.isEmpty() && history.size() >= 2)
-                group.summaryHistory = history;
+            // The first numeric reading is used for this section's sparkline.
+            // Use actual monotonic timestamps for the chosen history window.
+            if (group.summaryHistory.isEmpty() && history.size() >= 2) {
+                const QVariantList times = m_source->data(idx, LocalSensors::HistoryTimeRole).toList();
+                if (m_graphPreferences && !times.isEmpty()) {
+                    group.summaryHistory = GraphValues::windowed(
+                        history, times, m_graphPreferences->historySeconds());
+                } else {
+                    // Existing model tests can supply untimed synthetic history.
+                    group.summaryHistory = history;
+                }
+            }
             break;
         }
     }

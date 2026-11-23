@@ -34,6 +34,7 @@ public:
         DisplayRole,
         AvailableRole,
         HistoryRole,
+        HistoryTimeRole,
         SensorIdRole,
         DriveMountRole,
         DriveLabelRole
@@ -77,6 +78,7 @@ private:
         QString display = QStringLiteral("Unavailable");
         bool available = false;
         QVariantList history;
+        QVariantList historyTimes; // Monotonic ms, paired with each history sample.
         QString driveMount;
         QString driveLabel;
     };

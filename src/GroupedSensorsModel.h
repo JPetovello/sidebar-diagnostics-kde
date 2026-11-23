@@ -7,6 +7,7 @@
 #include <QVector>
 
 class MonitoringPreferences;
+class GraphPreferences;
 
 // Transforms raw individual readings into five compact, reflowing hardware
 // sections. The raw sensor model and saved preference format remain unchanged.
@@ -23,6 +24,7 @@ public:
 
     explicit GroupedSensorsModel(QAbstractItemModel *source,
                                  MonitoringPreferences *preferences,
+                                 GraphPreferences *graphPreferences = nullptr,
                                  QObject *parent = nullptr);
 
     int rowCount(const QModelIndex &parent = {}) const override;
@@ -48,6 +50,7 @@ private:
 
     QAbstractItemModel *m_source;
     MonitoringPreferences *m_preferences;
+    GraphPreferences *m_graphPreferences;
     QVector<Group> m_groups;
     QString m_cpuName;
     QString m_gpuName;

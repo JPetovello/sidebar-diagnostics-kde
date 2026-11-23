@@ -143,6 +143,7 @@ QVariant LocalSensors::data(const QModelIndex &index, int role) const
     case DisplayRole: return item.display;
     case AvailableRole: return item.available;
     case HistoryRole: return item.history;
+    case HistoryTimeRole: return item.historyTimes;
     case SensorIdRole: return item.id;
     case DriveMountRole: return item.driveMount;
     case DriveLabelRole: return item.driveLabel;
@@ -154,7 +155,8 @@ QHash<int, QByteArray> LocalSensors::roleNames() const
 {
     return {{CategoryRole, "category"}, {LabelRole, "label"},
             {DisplayRole, "display"}, {AvailableRole, "available"},
-            {HistoryRole, "history"}, {SensorIdRole, "sensorId"},
+            {HistoryRole, "history"}, {HistoryTimeRole, "historyTimes"},
+            {SensorIdRole, "sensorId"},
             {DriveMountRole, "driveMount"}, {DriveLabelRole, "driveLabel"}};
 }
 
@@ -181,12 +183,17 @@ void LocalSensors::put(const QString &id, const QString &category, const QString
     if (!driveLabel.isEmpty()) item.driveLabel = driveLabel;
     if (available) {
         item.history.append(raw);
-        if (item.history.size() > 60) {
+        item.historyTimes.append(m_clock.elapsed());
+        // At most 15 minutes of 1 Hz history (plus one endpoint) per metric.
+        // Cap by count as well so a misbehaving sensor cannot grow memory.
+        if (item.history.size() > 901) {
             item.history.removeFirst();
+            item.historyTimes.removeFirst();
         }
     }
     Q_EMIT dataChanged(index(row), index(row),
-                       {DisplayRole, AvailableRole, HistoryRole, DriveMountRole, DriveLabelRole});
+                       {DisplayRole, AvailableRole, HistoryRole, HistoryTimeRole,
+                        DriveMountRole, DriveLabelRole});
 }
 
 void LocalSensors::sample()

@@ -1,6 +1,7 @@
 #include "DockController.h"
 #include "ExternalIp.h"
 #include "GroupedSensorsModel.h"
+#include "GraphPreferences.h"
 #include "LocalSensors.h"
 #include "MonitoringPreferences.h"
 #include "VisibleSensorsModel.h"
@@ -19,7 +20,7 @@ int main(int argc, char *argv[])
     QQuickWindow::setDefaultAlphaBuffer(true);
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("Sidebar Diagnostics for Linux"));
-    app.setApplicationVersion(QStringLiteral("0.0.14"));
+    app.setApplicationVersion(QStringLiteral("0.0.19"));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Read-only KDE monitoring development prototype"));
@@ -84,9 +85,10 @@ int main(int argc, char *argv[])
 
     LocalSensors sensors;
     MonitoringPreferences preferences;
+    GraphPreferences graphPreferences;
     VisibleSensorsModel visibleSensors(&preferences);
     visibleSensors.setSourceModel(&sensors);
-    GroupedSensorsModel groupedSensors(&sensors, &preferences);
+    GroupedSensorsModel groupedSensors(&sensors, &preferences, &graphPreferences);
     const bool permitPublicIp = !parser.isSet(noIpOption);
     groupedSensors.setPublicIpAllowed(permitPublicIp);
     const auto updateHardwareLabels = [&]() {
@@ -124,6 +126,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("visibleSensors"), &visibleSensors);
     engine.rootContext()->setContextProperty(QStringLiteral("groupedSensors"), &groupedSensors);
     engine.rootContext()->setContextProperty(QStringLiteral("monitorPrefs"), &preferences);
+    engine.rootContext()->setContextProperty(QStringLiteral("graphPrefs"), &graphPreferences);
     engine.rootContext()->setContextProperty(QStringLiteral("publicIp"), &externalIp);
     engine.rootContext()->setContextProperty(QStringLiteral("dock"), &dock);
     engine.loadFromModule(QStringLiteral("SidebarDiagnosticsLinux"), QStringLiteral("Main"));

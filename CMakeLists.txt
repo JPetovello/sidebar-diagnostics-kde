@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(SidebarDiagnosticsLinux VERSION 0.0.18 LANGUAGES CXX)
+project(SidebarDiagnosticsLinux VERSION 0.0.19 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,6 +22,9 @@ qt_add_executable(sidebar-diagnostics-linux
     src/VisibleSensorsModel.cpp
     src/GroupedSensorsModel.h
     src/GroupedSensorsModel.cpp
+    src/GraphValues.h
+    src/GraphPreferences.h
+    src/GraphPreferences.cpp
     src/ProcParsing.h
     src/ProcParsing.cpp
     src/ExternalIp.h
@@ -114,10 +117,17 @@ if(BUILD_TESTING)
             tests/GroupedSensorsModelTest.cpp
             src/GroupedSensorsModel.h src/GroupedSensorsModel.cpp
             src/MonitoringPreferences.h src/MonitoringPreferences.cpp
+            src/GraphPreferences.h src/GraphPreferences.cpp src/GraphValues.h
         )
         target_include_directories(grouped-sensors-test PRIVATE src)
         target_link_libraries(grouped-sensors-test PRIVATE Qt6::Core Qt6::Test)
         add_test(NAME grouped-sensors-test COMMAND grouped-sensors-test)
+        qt_add_executable(graph-preferences-test
+            tests/GraphPreferencesTest.cpp
+            src/GraphPreferences.cpp src/GraphPreferences.h src/GraphValues.h)
+        target_include_directories(graph-preferences-test PRIVATE src)
+        target_link_libraries(graph-preferences-test PRIVATE Qt6::Core Qt6::Test)
+        add_test(NAME graph-preferences-test COMMAND graph-preferences-test)
     else()
         message(STATUS "Qt6::Test not installed: parser unit tests not built")
     endif()

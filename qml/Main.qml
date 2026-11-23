@@ -9,7 +9,7 @@ ApplicationWindow {
     height: 820
     minimumWidth: 220
     maximumWidth: 600
-    title: "Sidebar Diagnostics for Linux · v0.0.18"
+    title: "Sidebar Diagnostics for Linux · v0.0.19"
     // A transparent window surface is necessary for genuinely separated, floating cards.
     color: "transparent"
     background: Rectangle { color: sidebar.barBackgroundColor }
@@ -64,24 +64,11 @@ ApplicationWindow {
                     }
                     Text {
                         renderType: Text.NativeRendering
-                        text: "LINUX  ·  v0.0.18  ·  DEVELOPMENT"
+                        text: "LINUX  ·  v0.0.19  ·  DEVELOPMENT"
                         color: sidebar.secondaryColor
                         font.pixelSize: Math.max(9, dock.fontPixelSize - 1)
                         font.family: dock.fontFamily
                         Layout.fillWidth: true
-                    }
-                }
-                ToolButton {
-                    id: settingsToolButton
-                    text: "⚙"
-                    font.pixelSize: 20
-                    Accessible.name: "Application menu"
-                    ToolTip.visible: hovered
-                    ToolTip.text: "Menu — Settings"
-                    onClicked: {
-                        appMenu.x = Math.max(4, sidebar.width - appMenu.implicitWidth - 8)
-                        appMenu.y = 55
-                        appMenu.open()
                     }
                 }
             }
@@ -221,10 +208,18 @@ ApplicationWindow {
                     Canvas {
                         id: sectionGraph
                         property var seriesValues: groupCard.summaryHistory
-                        visible: seriesValues && seriesValues.length >= 2
+                        readonly property int graphRevision: graphPrefs.revision
+                        readonly property string strokeColor: (graphRevision >= 0)
+                            ? graphPrefs.colorFor(groupCard.groupId) : "#67B7F7"
+                        readonly property real strokeWidth: graphPrefs.lineThickness
+                        readonly property bool showGrid: graphPrefs.gridVisible
+                        visible: graphRevision >= 0 && graphPrefs.graphsVisible
+                                 && graphPrefs.sectionEnabled(groupCard.groupId)
+                                 && seriesValues && seriesValues.length >= 2
                         Layout.fillWidth: true
                         Layout.preferredHeight: visible ? 24 : 0
                         onSeriesValuesChanged: requestPaint()
+                        onGraphRevisionChanged: requestPaint()
                         onWidthChanged: requestPaint()
                         onHeightChanged: requestPaint()
                         onPaint: {
@@ -233,6 +228,17 @@ ApplicationWindow {
                             const values = seriesValues
                             if (!values || values.length < 2 || width < 4 || height < 4)
                                 return
+                            if (showGrid) {
+                                context.beginPath()
+                                context.lineWidth = 0.5
+                                context.strokeStyle = "#556779"
+                                for (let row = 1; row <= 3; ++row) {
+                                    const y = row * (height - 2) / 4
+                                    context.moveTo(1, y)
+                                    context.lineTo(width - 1, y)
+                                }
+                                context.stroke()
+                            }
                             let minimum = Number(values[0]); let maximum = minimum
                             for (let j = 1; j < values.length; ++j) {
                                 const value = Number(values[j])
@@ -241,8 +247,8 @@ ApplicationWindow {
                             }
                             const range = Math.max(1.0, maximum - minimum)
                             context.beginPath()
-                            context.lineWidth = 1.5
-                            context.strokeStyle = sidebar.accentColor
+                            context.lineWidth = strokeWidth
+                            context.strokeStyle = strokeColor
                             for (let j = 0; j < values.length; ++j) {
                                 const x = 1 + j * (width - 2) / (values.length - 1)
                                 const y = height - 2 - (Number(values[j]) - minimum) / range * (height - 4)
@@ -304,7 +310,8 @@ ApplicationWindow {
         }
     }
 
-    // A conventional application menu rather than two independent settings controls.
+    // The right-click application menu is the only entry point to Settings.
+    // The old header gear button was removed; leave menu actions unchanged.
     Menu {
         id: appMenu
         modal: false

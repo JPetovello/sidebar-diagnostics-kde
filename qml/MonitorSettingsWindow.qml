@@ -79,6 +79,7 @@ ApplicationWindow {
     property string fontSizeError: ""
     property string textColorError: ""
     property string alertColorError: ""
+    property string graphColorError: ""
     property var installedFontFamilies: []
     property var matchingFontFamilies: []
 
@@ -128,6 +129,17 @@ ApplicationWindow {
         dock.alertTextColor = alertColorField.text.trim()
         alertColorError = ""
         alertColorField.focus = false
+    }
+
+    function applyGraphGlobalColor() {
+        const value = graphGlobalColorField.text.trim()
+        if (!/^#[a-fA-F0-9]{6}$/.test(value)) {
+            graphColorError = "Enter a colour like #67B7F7."
+            return
+        }
+        graphPrefs.globalColor = value
+        graphColorError = ""
+        graphGlobalColorField.focus = false
     }
 
     Popup {
@@ -285,6 +297,24 @@ ApplicationWindow {
         title: "Choose sidebar alert colour"
         onAccepted: dock.alertTextColor = selectedColor.toString()
     }
+    ColorDialog {
+        id: graphColorPicker
+        property string groupId: ""
+        title: groupId.length ? "Choose section graph colour" : "Choose default graph colour"
+        onAccepted: {
+            if (groupId.length > 0)
+                graphPrefs.setSectionColor(groupId, selectedColor.toString())
+            else
+                graphPrefs.globalColor = selectedColor.toString()
+        }
+    }
+    Connections {
+        target: graphPrefs
+        function onChanged() {
+            if (!graphGlobalColorField.activeFocus)
+                graphGlobalColorField.text = graphPrefs.globalColor
+        }
+    }
     Connections {
         target: dock
         function onFontPixelSizeChanged() { if (!fontSizeField.activeFocus) fontSizeField.text = String(dock.fontPixelSize) }
@@ -416,6 +446,8 @@ ApplicationWindow {
             fontSizeError = ""
             textColorError = ""
             alertColorError = ""
+            graphColorError = ""
+            graphGlobalColorField.text = graphPrefs.globalColor
         } else {
             geometryTrackingReady = false
             geometrySaveTimer.stop()
@@ -451,6 +483,7 @@ ApplicationWindow {
             ReadableTabButton { text: "RAM"; iconName: "ram" }
             ReadableTabButton { text: "Drives"; iconName: "disk" }
             ReadableTabButton { text: "Network"; iconName: "network" }
+            ReadableTabButton { text: "Graphs" }
             ReadableTabButton { text: "Docking" }
             ReadableTabButton { text: "Appearance" }
         }
@@ -868,6 +901,222 @@ ApplicationWindow {
             }
 
             ScrollView {
+                id: graphsScroll
+                clip: true
+                ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                contentWidth: availableWidth
+                ColumnLayout {
+                    width: graphsScroll.availableWidth
+                    spacing: 11
+                    Label {
+                        text: "GRAPH APPEARANCE"
+                        color: settingsWindow.textColor
+                        font.bold: true
+                    }
+                    ReadableCheckBox {
+                        text: "Show graphs in the sidebar"
+                        checked: graphPrefs.graphsVisible
+                        onClicked: graphPrefs.graphsVisible = checked
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label { text: "History range"; color: settingsWindow.textColor }
+                        ComboBox {
+                            Layout.fillWidth: true
+                            model: ["15 seconds", "30 seconds", "1 minute", "5 minutes", "15 minutes"]
+                            currentIndex: [15, 30, 60, 300, 900].indexOf(graphPrefs.historySeconds)
+                            onActivated: function(index) {
+                                graphPrefs.historySeconds = [15, 30, 60, 300, 900][index]
+                            }
+                        }
+                    }
+                    Label {
+                        text: "History fills gradually after launch; up to 15 minutes stays in memory only."
+                        color: settingsWindow.subtleColor
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label {
+                            text: "Line thickness: " + graphPrefs.lineThickness.toFixed(1) + " px"
+                            color: settingsWindow.textColor
+                        }
+                        Slider {
+                            Layout.fillWidth: true
+                            from: 1; to: 5; stepSize: 0.5
+                            value: graphPrefs.lineThickness
+                            onMoved: graphPrefs.lineThickness = value
+                        }
+                    }
+                    ReadableCheckBox {
+                        text: "Show horizontal grid lines"
+                        checked: graphPrefs.gridVisible
+                        onClicked: graphPrefs.gridVisible = checked
+                    }
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#405469" }
+                    Label { text: "DEFAULT GRAPH COLOUR"; font.bold: true; color: settingsWindow.textColor }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Rectangle {
+                            Layout.preferredWidth: 30; Layout.preferredHeight: 26
+                            color: graphPrefs.globalColor; radius: 3; border.color: "#7c8e9f"
+                        }
+                        TextField {
+                            id: graphGlobalColorField
+                            Layout.fillWidth: true
+                            text: graphPrefs.globalColor
+                            maximumLength: 7
+                            onAccepted: settingsWindow.applyGraphGlobalColor()
+                        }
+                        Button { text: "Apply"; onClicked: settingsWindow.applyGraphGlobalColor() }
+                        Button {
+                            text: "Choose…"
+                            onClicked: {
+                                graphColorPicker.groupId = ""
+                                graphColorPicker.selectedColor = graphPrefs.globalColor
+                                graphColorPicker.open()
+                            }
+                        }
+                    }
+                    Label {
+                        visible: settingsWindow.graphColorError.length > 0
+                        text: settingsWindow.graphColorError
+                        color: "#ffacaf"
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Repeater {
+                            model: ["#67B7F7", "#F59E0B", "#EF4444", "#22C55E", "#A855F7", "#EC4899", "#FFFFFF"]
+                            delegate: Button {
+                                id: swatchButton
+                                required property string modelData
+                                Layout.preferredWidth: 35
+                                Layout.preferredHeight: 35
+                                ToolTip.visible: hovered
+                                ToolTip.text: modelData
+                                onClicked: graphPrefs.globalColor = modelData
+                                background: Rectangle {
+                                    radius: 18
+                                    color: swatchButton.modelData
+                                    border.color: graphPrefs.globalColor.toUpperCase() === swatchButton.modelData ? "#ffffff" : "#637184"
+                                    border.width: graphPrefs.globalColor.toUpperCase() === swatchButton.modelData ? 3 : 1
+                                }
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#405469" }
+                    Label { text: "INDIVIDUAL SECTION GRAPHS"; font.bold: true; color: settingsWindow.textColor }
+                    Label {
+                        text: "Each section starts with the default colour. Choose a separate colour or hide its graph."
+                        color: settingsWindow.subtleColor
+                        Layout.fillWidth: true; wrapMode: Text.WordWrap
+                    }
+                    Repeater {
+                        model: [
+                            {key: "cpu", label: "CPU"}, {key: "ram", label: "RAM"},
+                            {key: "gpu", label: "GPU"}, {key: "disk", label: "Drives"},
+                            {key: "network", label: "Network"}
+                        ]
+                        delegate: RowLayout {
+                            id: graphSectionRow
+                            required property var modelData
+                            readonly property string groupId: modelData.key
+                            readonly property int graphRevision: graphPrefs.revision
+                            readonly property string effectiveColor: (graphRevision >= 0)
+                                ? graphPrefs.colorFor(groupId) : "#67B7F7"
+                            Layout.fillWidth: true
+                            spacing: 8
+                            ReadableCheckBox {
+                                text: graphSectionRow.modelData.label
+                                checked: (graphSectionRow.graphRevision >= 0)
+                                    && graphPrefs.sectionEnabled(graphSectionRow.groupId)
+                                Layout.preferredWidth: 132
+                                onClicked: graphPrefs.setSectionEnabled(graphSectionRow.groupId, checked)
+                            }
+                            Rectangle {
+                                Layout.preferredWidth: 28; Layout.preferredHeight: 24
+                                radius: 3; border.color: "#7c8e9f"
+                                color: graphSectionRow.effectiveColor
+                            }
+                            Label {
+                                text: graphSectionRow.effectiveColor
+                                color: settingsWindow.subtleColor
+                                Layout.fillWidth: true
+                            }
+                            Button {
+                                text: "Choose…"
+                                onClicked: {
+                                    graphColorPicker.groupId = graphSectionRow.groupId
+                                    graphColorPicker.selectedColor = graphSectionRow.effectiveColor
+                                    graphColorPicker.open()
+                                }
+                            }
+                            Button {
+                                text: "Default"
+                                enabled: (graphSectionRow.graphRevision >= 0)
+                                    && graphPrefs.hasColorOverride(graphSectionRow.groupId)
+                                onClicked: graphPrefs.clearSectionColor(graphSectionRow.groupId)
+                            }
+                        }
+                    }
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#405469" }
+                    Label { text: "LIVE STYLE PREVIEW"; font.bold: true; color: settingsWindow.textColor }
+                    Rectangle {
+                        Layout.fillWidth: true; Layout.preferredHeight: 78
+                        radius: 5; color: "#182331"; border.color: "#405469"
+                        Canvas {
+                            id: graphStylePreview
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            readonly property int graphRevision: graphPrefs.revision
+                            onGraphRevisionChanged: requestPaint()
+                            onWidthChanged: requestPaint()
+                            onHeightChanged: requestPaint()
+                            onPaint: {
+                                const context = getContext("2d")
+                                context.clearRect(0, 0, width, height)
+                                if (width < 10 || height < 10) return
+                                if (graphPrefs.gridVisible) {
+                                    context.beginPath()
+                                    context.strokeStyle = "#556779"
+                                    context.lineWidth = 0.5
+                                    for (let y = 1; y < 4; ++y) {
+                                        context.moveTo(0, height * y / 4)
+                                        context.lineTo(width, height * y / 4)
+                                    }
+                                    context.stroke()
+                                }
+                                context.beginPath()
+                                context.strokeStyle = graphPrefs.globalColor
+                                context.lineWidth = graphPrefs.lineThickness
+                                for (let i = 0; i <= 40; ++i) {
+                                    const x = i * width / 40
+                                    const y = height * (0.52 + 0.19 * Math.sin(i * 0.7)
+                                        + 0.09 * Math.sin(i * 1.8))
+                                    if (i === 0) context.moveTo(x, y)
+                                    else context.lineTo(x, y)
+                                }
+                                context.stroke()
+                            }
+                        }
+                    }
+                    Label {
+                        text: "Illustrative preview, not live sensor data. Existing section sparklines retain their compact layout."
+                        color: settingsWindow.subtleColor
+                        Layout.fillWidth: true; wrapMode: Text.WordWrap
+                    }
+                    Button {
+                        text: "Restore graph defaults"
+                        onClicked: graphPrefs.restoreDefaults()
+                    }
+                }
+            }
+
+            ScrollView {
                 id: dockingScroll
                 clip: true
                 ScrollBar.vertical.policy: ScrollBar.AsNeeded
@@ -883,14 +1132,18 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         model: ["Right", "Left"]
                         currentIndex: dock.edge === "right" ? 0 : 1
-                        onActivated: dock.edge = index === 0 ? "right" : "left"
+                        onActivated: function(index) {
+                            dock.edge = index === 0 ? "right" : "left"
+                        }
                     }
                     Label { text: "Display"; color: settingsWindow.textColor }
                     ComboBox {
                         Layout.fillWidth: true
                         model: dock.screens
                         currentIndex: dock.screenIndex
-                        onActivated: dock.screenIndex = index
+                        onActivated: function(index) {
+                            dock.screenIndex = index
+                        }
                     }
                     ReadableCheckBox {
                         text: "Reserve workspace at the edge"
@@ -1041,7 +1294,9 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         model: ["Solid bar", "Translucent bar", "Floating cards"]
                         currentIndex: dock.appearanceMode === "solid" ? 0 : dock.appearanceMode === "translucent" ? 1 : 2
-                        onActivated: dock.appearanceMode = ["solid", "translucent", "floating"][index]
+                        onActivated: function(index) {
+                            dock.appearanceMode = ["solid", "translucent", "floating"][index]
+                        }
                     }
                     Label {
                         text: "Background opacity: " + dock.backgroundOpacity + "%"
@@ -1163,7 +1418,9 @@ ApplicationWindow {
                             Layout.preferredWidth: 180
                             model: ["Left", "Right"]
                             currentIndex: dock.textAlignment === "right" ? 1 : 0
-                            onActivated: dock.textAlignment = index === 1 ? "right" : "left"
+                            onActivated: function(index) {
+                                dock.textAlignment = index === 1 ? "right" : "left"
+                            }
                         }
                     }
                     RowLayout {

@@ -1,3 +1,13 @@
+# v0.0.19 — Configurable section graphs (candidate)
+
+- Add a Graphs tab with a global default colour, seven presets, a custom hex field and a native colour picker.
+- Allow CPU, RAM, GPU, Drives and Network to override the graph colour or inherit the default.
+- Add per-section/global graph visibility, 1–5 px line thickness and optional grid lines.
+- Add 15 s, 30 s, 1 min, 5 min and 15 min history windows; retain up to 901 timestamped samples per sensor in bounded memory and render at most 240 points.
+- Store graph settings in project-local `.runtime/config/graphs.ini`; add a ninth CTest suite.
+- Preserve KDE docking, sensor identification, saved display names, typography and Settings geometry.
+- Keep GitHub `main` unchanged until WReX build and live validation.
+
 # v0.0.18 — Outline icon rendering on transparent Wayland sidebar
 
 - Correct sidebar CPU, RAM, GPU, Drives and Network icons appearing as filled

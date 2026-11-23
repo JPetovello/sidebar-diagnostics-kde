@@ -1,3 +1,7 @@
+## v0.0.19 — Configurable section graphs (candidate)
+
+Open **Settings → Graphs** to select a global graph colour (palette, hex, or picker), individual section colours, a grid, line thickness, graph visibility, and a 15-second-to-15-minute history window. The first available numeric reading in each hardware section remains its sparkline; selecting a different graph metric is a later milestone. History is held only in bounded RAM and fills gradually after launch. Per-section overrides inherit the default until explicitly changed. Restore graph defaults resets only `.runtime/config/graphs.ini`. The ninth CTest suite covers settings and history-window helper logic.
+
 ## v0.0.18 — Sidebar icon rendering hotfix
 
 The v0.0.17 live screenshot confirmed that the bundled CPU, RAM and GPU
