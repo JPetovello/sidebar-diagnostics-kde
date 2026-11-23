@@ -1,0 +1,11 @@
+/build/
+/.runtime/
+/.cache/
+*.user
+*.swp
+
+# Local upgrade archives (not source code)
+.updates/
+
+# Local source-package archives
+/.source-package-*.zip
