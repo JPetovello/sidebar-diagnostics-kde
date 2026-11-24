@@ -1,56 +1,105 @@
-# Architecture and boundaries — design v0.0.3
+# v0.1.0 release-candidate packaging note
 
-## Scope
+- The installed app uses XDG user settings and no development-folder runtime.
+- GPL-3.0-or-later text and attribution are bundled in packages and source.
+- A guarded WReX release builder produces DEB and source archives only.
+- Historical notes below document previous development milestones.
 
-Reimplement the practical capabilities of ArcadeRenegade/SidebarDiagnostics as a native KDE Plasma 6/Wayland application. Reproduce monitoring, graphs, configurable panels, alerts, per-adapter networking and proper screen-edge docking, without WPF, Wine, Conky or Windows APIs. This is a new implementation, not a translation of the Windows source.
+# Architecture and release-review notes (v0.1.0 candidate)
 
-## Components
+Sidebar Diagnostics is an independently authored Linux C++20/Qt6/QML application.
+It uses Qt Quick for the sidebar and a separate Settings window, LocalSensors
+for read-only Linux hardware sampling, GroupedSensorsModel to group visible
+readings, MonitoringPreferences and GraphPreferences for saved choices, and
+DockController/LayerShellQt for Wayland anchoring and workspace reservation.
 
-- **Qt GUI and QML:** application window, per-sensor delegate, bounded history graph.
-- **LocalSensors (C++ QAbstractListModel):** initial in-process polling of read-only Linux kernel files and filesystem APIs, with stable string sensor IDs and presentation role data.
-- **ProcParsing:** deterministic pure parser helpers to test using fixtures without hardware access.
-- **ExternalIp (Qt Network):** optional request to `https://api4.ipify.org` over HTTPS only; IPv4-only validation, 5-second timeout, manual refresh, 5-minute interval, last-known value on failure. Explicit `--no-public-ip` opt-out.
-- **LayerShellQt (optional compile dependency):** real edge anchoring and requested KWin workspace reservation via exclusive zone, enabled on explicit `--layer-shell`. Both were validated on WReX with v0.0.2.
-- **Future platform adapters:** KSystemStats/libksysguard provider, more robust AMD GPU sensor provider, network interface identity/configuration, persistent sensor mapping and history.
+## Configuration and isolation
 
-## v0.0.3 appearance and geometry
+- WReX development launcher sets XDG_CONFIG_HOME to the project's
+  `.runtime/config` and `SIDEBAR_DIAGNOSTICS_DEV_RUNTIME=1`. Existing settings
+  filenames and values stay compatible.
+- A normal installed application uses the user XDG config location under
+  `sidebar-diagnostics-kde/`; it does not assume the executable lives under `build/`.
+- No root privileges are required to execute the program. Installer privileges
+  are separate from application privileges.
+- Optional public IPv4 HTTPS lookups are opt-in for new installs and disabled
+  unconditionally by `--no-public-ip`. Checking GitHub releases is a distinct,
+  manual-only request on button click. No telemetry or automatic update action.
 
-- Exact width accepts any whole number 220–600; slider moves in 5-pixel increments and commits on release so KWin is not repeatedly asked to resize during dragging.
-- `DockController` persists `appearance/mode`, `appearance/backgroundOpacity`, and `appearance/cardOpacity` in project-local QSettings alongside `dock/*` entries; invalid stored values revert to defaults.
-- Floating mode paints zero full-height background alpha but keeps individual cards independently tinted. This does not change the layer shell's exclusive zone or screen choice.
-- Qt Quick's alpha buffer is requested before any window is created. Transparent rendering under KWin must be checked with real wallpaper and workspace reservation; Qt C++/QML tests have not been run in the packaging environment.
+## GPU identity and graph units
 
-## Design constraints
+The first usable DRM device is selected with utilization-capable devices preferred.
+Once selected, its identity remains stable through temporary unavailable readings;
+removal or a confirmed replacement triggers reselection. Fan, voltage and board
+power are eligible telemetry even on devices with no utilization counter.
+Friendly names use sysfs and, optionally, the installed distribution PCI ID database
+(up to 8 MiB from a standard local path). No `lspci` child process is started.
+Names may differ if a distribution's PCI database is absent or differs from its
+`lspci` provider; saved custom hardware names continue to use the same hardware ID.
+Graph axes use explicit sensor units, never user-controlled display-label text.
 
-- Application and build tools do not request elevated privileges.
-- All development-generated files remain in the dedicated project folder.
-- No external networking except the specific public-IP lookup chosen by the user.
-- No automatic updates, telemetry, other network integrations or remote logging.
-- Sensor unavailability must be explicit; no fabricated data.
-- No installation or user-session configuration changes without fresh approval.
-- Protect the rest of WReX's development repositories: scripts verify hostname + absolute project location.
+## Mounted storage polling
 
-## Important future technical decisions
+Mount discovery reads only bounded `/proc/self/mountinfo` metadata (4 MiB).
+No mounted-path lookup is performed on the GUI thread. Block counters remain
+at 1 Hz. Each filesystem's capacity and optional display label are queried
+by a separate headless invocation of the same executable, due normally every
+10 seconds. The parent accepts exactly one version-2 volume reply (at most
+1 MiB), checks the requested identity and current mount ID, and updates that
+volume alone. Failed, malformed or obsolete results never invalidate healthy
+volumes. Capacity is unavailable after a failed probe or 30 seconds without a
+successful sample. Metadata remains selectable even if capacity is unavailable.
+Unmount/remount identity changes discard old capacity and throughput history.
 
-1. **Stable sensor IDs:** avoid raw `/sys/class/hwmon/hwmonN` and DRM `cardN` names as stable identities; derive persistent IDs from physical device topology and identity where available. Handle hotplug and unavailable sensors.
-2. **Core telemetry:** separate sensor backends and sampling from UI thread; avoid synchronous file I/O on a busy UI as scope grows.
-3. **CPU semantics:** `/proc/stat` uses delta sampling and includes iowait as idle; verify semantics against Plasma System Monitor and tools on WReX.
-4. **Network semantics:** per-interface counter deltas, detect reset/wrap, distinguish physical/virtual and links, handle hotplug and dormant adapters; allow user selection. Public IPv4 is distinct from local IPv4 and does not depend on UniFi.
-5. **Disk semantics:** differentiate filesystem space, physical device read/write I/O and mounted filesystems, as the original Windows implementation does.
-6. **KDE system statistics:** investigate libksysguard Sensor models and KSystemStats before adding more raw providers; compare readings and performance. Avoid imposing extra privileges.
-7. **Wayland windowing:** layer-shell anchors/top/bottom, exclusive zones, monitor selection, multiple screens, KWin panel interaction, screen hotplug, scaling and screen DPI; test on actual installed KDE/LayerShellQt version. Wayland global hotkeys and click-through require individual validation.
-8. **Graph rendering:** `Canvas` is only a small proof of concept; evaluate KQuickCharts before production graphing.
-9. **Configuration:** eventual KConfig-based settings without writes outside the development directory during engineering; store application profiles under `./.runtime` until packaging is explicitly authorized.
-10. **Performance:** measure on WReX first. Proposal: 1-second sampling, 60 samples/metric prototype, low CPU overhead; set memory/CPU limits from real data.
+At most four capacity workers may hold slots at once per user, including
+concurrent or restarted application instances. Nonblocking `flock` locks are
+inherited by the children in a private per-UID directory under `/tmp`; do not
+remove this directory or its four empty lock files while a helper may exist.
+A five-second deadline requests SIGKILL without waiting on kernel I/O. A
+still-live child retains its slot even when the GUI exits; while the GUI is
+alive, an application-owned timer reaps children of destroyed controllers.
+A healthy mount can use other free slots while a failed one remains held.
+If all slots remain stuck, metadata and other sensors continue, but capacity
+must wait for a slot. A remount at the same path cannot launch a second worker
+until its previous child is reaped. Linux D-state termination is not guaranteed.
 
-## Assumptions to validate
+The mount inventory now comes directly from kernel metadata, so some real
+mounts which Qt previously omitted may appear (virtual filesystem types are
+filtered explicitly). Capacity validity is separate from inventory membership.
+Restart Sidebar Diagnostics after package upgrades: old and new private helper
+protocols are deliberately incompatible and the new executable rejects legacy
+helper requests before opening a GUI. No system Qt upgrade is required.
 
-WReX preflight on 2026-11-23 confirmed Qt 6.10.2 and read-only CPU/memory/network/AMD GPU interfaces. v0.0.1 compiled and the user supplied a screenshot of populated live graphs. The v0.0.2 LayerShellQt implementation compiled and the user verified right-edge docking and maximized-window workspace reservation on WReX. v0.0.3 transparency and numeric-input UI await local validation. Root disk usage measures only `/`, not secondary drives. This prototype does not yet provide functional parity or a finished KDE UI.
+## Known limitations and release gates
 
-## Development gates
+- User-visible monitoring depends on available kernel interfaces; unmounted disks
+  do not appear in the mounted-volume inventory. Block I/O is unavailable when
+  Linux does not expose counters for the relevant mount device.
+- Display selection persists a screen index across restarts. During a running
+  session it tracks the selected live output across index changes. Removal
+  remaps to the primary remaining screen (or first available fallback); it
+  does not automatically jump back when a removed monitor returns. Physical
+  removal of the selected BenQ and reconnection on WReX passed live testing
+  after the LayerShellQt surface-lifecycle correction. Other display ordering
+  and compositor combinations remain unverified.
+- Historic v0.0.3 proof-of-concept notes are preserved in CHANGELOG.md. They
+  are not the current status of sensor selection, themes or docking.
+- Alerts, notifications, system-tray integration, start-at-login and full parity
+  with the upstream Windows app are not yet implemented or verified.
+- Installed DEB acceptance, licensing/notice review, and source-release
+  validation remain open; other Linux distributions can build from source.
+- CMake install rules stage only the runtime executable, .desktop entry and
+  hicolor icons; developer upgrade scripts and archives are excluded.
+- Historical 0.0.34 preview packages are not public-release artifacts.
+  The current candidate uses the approved GPL-3.0-or-later licence.
+- The alert colour is persisted for future functionality; no threshold-alert
+  consumer is implemented.
+- Qt QML imports require explicit Debian runtime dependency metadata.
 
-- M0: preflight, availability inventory and standalone prototype, entirely in `~/development/sidebar-diagnostics-linux`.
-- M1: verified local monitoring backend with tests, golden outputs, unavailable-sensor handling and resource measurements.
-- M2: validated Wayland docking under KWin with both displays; no panel settings changed.
-- M3: fully themed, configurable KDE/QML sidebar; graphs, persistence, alert rules and per-device selection.
-- M4: functional parity audit, packaging decision and optional installation only if authorized.
+## Audit safety rules
+
+- Do not execute unknown sensor targets or change KDE display settings.
+- Do not write beyond app user configuration and explicit development paths.
+- Do not publish or alter the GitHub repository without project-owner approval.
+- Finish the independent second audit, package install/upgrade/uninstall
+  verification before publishing v0.1.0.

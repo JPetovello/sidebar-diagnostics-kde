@@ -1,154 +1,85 @@
-## v0.0.19 — Configurable section graphs (candidate)
+# Sidebar Diagnostics for KDE Plasma
 
-Open **Settings → Graphs** to select a global graph colour (palette, hex, or picker), individual section colours, a grid, line thickness, graph visibility, and a 15-second-to-15-minute history window. The first available numeric reading in each hardware section remains its sparkline; selecting a different graph metric is a later milestone. History is held only in bounded RAM and fills gradually after launch. Per-section overrides inherit the default until explicitly changed. Restore graph defaults resets only `.runtime/config/graphs.ini`. The ninth CTest suite covers settings and history-window helper logic.
+A native Linux C++20 / Qt 6 / QML hardware-monitoring sidebar for KDE Plasma 6
+on Wayland. Inspired by [Sidebar Diagnostics by ArcadeRenegade](https://github.com/ArcadeRenegade/SidebarDiagnostics),
+but independently implemented for Linux.
 
-## v0.0.18 — Sidebar icon rendering hotfix
+**Version:** 0.1.0 private development checkpoint.
 
-The v0.0.17 live screenshot confirmed that the bundled CPU, RAM and GPU
-icons were rendered as nearly solid white blobs in the transparent Wayland
-layer-shell surface, although the same artwork rendered correctly in the
-normal Settings window.
+**Licence:** GNU GPL version 3 or later (`GPL-3.0-or-later`); see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
 
-- The five existing bundled SVG/PNG designs remain the source artwork and
-  continue to appear unchanged in the Settings tabs.
-- Only the sidebar renders equivalent outline geometry using standard Qt Quick
-  rectangles/borders instead of the image-texture path. This bypasses the
-  observed layer-shell-specific raster artifact without new dependencies.
-- The icon remains on the left of each section title, with the saved size
-  controlled by Appearance. All text, sensor, background and docking logic
-  remains untouched. No KDE icon theme or external asset is used.
-- The fix needs a visual check on WReX; build/upgrade tests alone cannot prove
-  how KWin composites transparent layer-shell content.
+**N8 remains unresolved.** Prior native KDE/Wayland shutdown testing reported
+LeakSanitizer findings after opening the context menu or Settings. The
+automated regression suite does not cover those shutdown scenarios.
+**Public release is on HOLD** pending independent engineering acceptance.
 
-Upgrade from verified v0.0.17 using `scripts/upgrade-from-v0.0.17.py`.
-The installer retains the existing `.runtime/`, `build/` and `.updates/` data.
+## Features
 
-## v0.0.17 — Settings screen-size warning hotfix
+- CPU, RAM, GPU, mounted filesystem and network metrics, with standard
+  utilization/capacity bars, prominent network transfer speeds and opt-in line history.
+  Section visualizations can be Standard, Line graph or None in Settings → Graphs.
+  Rates use MB/s, with automatic KB/s/B/s units for small transfers; disk capacity uses GiB.
+- Individual sensor, drive and network adapter selection; custom hardware names.
+- Left/right Wayland docking, live monitor switching, workspace reservation,
+  bottom-panel clearance and width control.
+- Solid/translucent/floating appearance, fonts, colours, visualization options and
+  preference persistence.
+- Optional public IPv4 lookup through api4.ipify.org, **disabled by default**;
+  CLI `--no-public-ip` always blocks it.
+- Manually initiated **public** GitHub release checking, without automatic updates or downloads. It cannot access private releases.
 
-- Fix repeated QML `TypeError: Cannot read property 'width/height' of undefined`
-  at `MonitorSettingsWindow.qml:12/14` on opening and closing Settings.
-- The QML `Window.screen` object supports `width` and `height`, but not the
-  C++-only `availableGeometry` property. Use the supported properties with
-  a Wayland-safe startup fallback.
-- No monitor preferences, persisted geometry, layer-shell docking or KDE panel
-  settings are modified. Existing settings-window dimensions are preserved.
-- Upgrade only from verified v0.0.16 source using `scripts/upgrade-from-v0.0.16.py`.
-  Build and live-test on WReX. This package has not been compiled on WReX.
+Some sensors depend on available Linux kernel/hardware interfaces. GPU monitoring
+uses a single DRM GPU, prefers the AMD-style utilization interface and can report
+independent hwmon temperature/clock or VRAM data where available. Full NVIDIA,
+Intel and multi-GPU monitoring is not claimed. CPU clock is CPU 0's reported
+frequency (or the first `/proc/cpuinfo` MHz value), not an all-core average. CPU
+topology is discovered at startup; CPU temperature uses k10temp/coretemp.
+Settings report read/write failures in the Settings header; a warning persists
+for the session because Qt retains the first error. Unmounted
+filesystem volumes are not included in the Drives view. Alert thresholds and
+complete feature parity with the Windows application are not yet claimed.
+The saved alert-colour setting is reserved for future alert functionality.
 
-# Sidebar Diagnostics for Linux — v0.0.17
+## Build from source
 
-Development-only, WReX-guarded source upgrade from v0.0.13. The known-good
-LayerShellQt docking, workspace reservation, KDE auto-hide taskbar clearance,
-transparency and graphing remain unchanged.
+Requires Qt 6.5+ Core, Gui, Qml, Quick, QuickControls2, Network, CMake 3.21+,
+a C++20 compiler. Native docking requires LayerShellQt 6.6.4 or a newer
+compatible version; the verified target is Ubuntu 26.04 with Qt 6.10.2 and
+LayerShellQt 6.6.4. The Qt-only preview was audited with Qt 6.8.2; Qt 6.5–6.7
+are the configured minimum range, not independently validated targets.
+Qt Test is required for release builds.
 
-### What changed
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSIDEBAR_REQUIRE_LAYER_SHELL=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
 
-- Dedicated **CPU, GPU, RAM, Drives, Network, Docking and Appearance**
-  tabs in the normal Settings window (gear → Settings).
-- CPU tab detects vendor (AMD, Intel, or other), processor model, architecture,
-  **online logical processors**, physical core and package counts (only when
-  the kernel reports unambiguous topology), and threads-per-core. For hybrid
-  CPUs, the CPU tab reports the mixed per-core thread counts.
-- Individual CPU checkbox count follows the hardware. There is no 32-CPU
-  hard-coded limit. Every logical processor is off by default; Enable all /
-  Disable all apply changes in a single saved batch.
-- Clear hardware-specific metric selectors; existing monitoring.ini state
-  preserved. Network retains its selected physical and virtual adapters.
-- Remove QML text outlines causing thick/fuzzy text; use native Qt text
-  rendering and KDE's normal application font.
+Install manually only after reviewing the CMake install prefix and runtime dependencies.
+The installed KDE launcher uses `sidebar-diagnostics-kde --layer-shell` and respects saved workspace-reservation preferences. New installs reserve space by default; explicit CLI flags override and persist the choice.
+Preferences are stored at the user's XDG configuration directory, normally
+`~/.config/sidebar-diagnostics-kde/`.
 
-### Notes
+## Release packaging
 
-Physical cores and online logical processors are **not interchangeable**.
-When core/package topology is unavailable (common in some virtual machines),
-the physical core count is shown as **Not reported**, not guessed. The
-current per-processor usage readings correspond to Linux `cpuN` logical
-processors. Full physical-core aggregate usage would be a separate feature.
+The maintainer's guarded `packaging/build-release-wrex.sh` script, on WReX,
+creates a tested DEB and filtered source tar.gz without installation, sudo,
+or GitHub publication. Distribution packages are DEB-only; other Linux users
+can build from the source archive. Do not publish this release candidate
+before the independent second engineering audit, installed DEB upgrade and
+review of package artefacts. The DEB uses the owner-approved maintainer contact configured in CMake. To
+change the address, set `SIDEBAR_MAINTAINER_EMAIL` in the environment when
+running the release builder (or as a CMake cache variable when configuring manually).
 
-### Upgrade and test
+The source archive uses the explicit `packaging/source-files.txt` manifest,
+including original SVG artwork; editor backups and generated files are not
+implicitly added. The source archive and installed packages intentionally exclude historical
+`upgrade-from-v*.py` development scripts, `.updates` archives and development
+runtime settings. The DEB includes full licensing notices and app icons.
 
-Run the integrity-checked `scripts/upgrade-from-v0.0.10.py` in the versioned
-ZIP, after stopping the app. It preserves `.runtime/`, `build/`, `.updates/`
-and all non-manifest files. Then run `scripts/build-local.sh` and
-`scripts/run-local.sh` on **SubaruWRX / WReX**.
+## Documentation
 
-No system-wide packages, GNOME applications, update services or KDE settings
-are installed or changed. No automatic updates or telemetry.
+See [`CHANGELOG.md`](CHANGELOG.md), [`docs/architecture.md`](docs/architecture.md)
+and [`docs/licensing.md`](docs/licensing.md).
 
-**Status:** package/upgrade checks can be performed offline; WReX must build
-and visually test the new QML tabs and CPU detection.
-
-## v0.0.12 — per-device names, volume selection and temperatures
-
-- **CPU and GPU:** Type an optional display label in each hardware tab and press
-  Apply/Enter, or press Reset to restore the detected label. This changes sidebar
-  text only, stored in `.runtime/config/monitoring.ini`. It doesn't touch system
-  identification data or drivers. An override follows the detected vendor/model
-  identity (CPU), or PCI ID + subsystem + slot identity (GPU), and normally won't
-  carry over to a different device. Identical replacement hardware cannot always
-  be distinguished without a hardware serial number.
-
-- GPU names come from the driver/local `lspci`/`pci.ids` descriptions; the app contains
-  no GPU model table or RX-9070-specific naming branch.
-
-## Additional v0.0.12 changes
-
-- The **Drives** tab discovers mounted, usable filesystems through Qt's
-  `QStorageInfo` (read-only). It lists the mount path, filesystem type, and
-  backing device name when available. Root (`/`) is enabled by default;
-  other discovered mounts are opt-in. Selections persist per mount path.
-- Each selected volume can display usage percent, used/available capacity,
-  and read/write activity if that specific mount has readable kernel block
-  counters. Non-block mounts may offer capacity metrics only. Unmounted raw
-  disks are not yet monitored.
-- CPU and GPU temperature are now independent metric checkboxes in their
-  respective Settings tabs; old shared-temperature preference is migrated.
-- Root metric identifiers and saved preferences remain compatible. The
-  existing KDE docking, bottom-panel clearance, typography, and appearance
-  code have not been changed.
-
-**Verification:** Source package integrity and upgrade checks can run here;
-C++/QML compilation and live tests require the Qt installation on WReX.
-
-
-## Typography controls (v0.0.12)
-
-Settings → Appearance includes an installed-font selector and font picker, precise 8–26 pixel size, native colour pickers and manual `#RRGGBB` inputs, separate alert colour, and left/right alignment. The settings are persisted at `.runtime/config/sidebar-diagnostics.ini` under `appearance/*`. Text remains native-rendered without outlines. The alert colour is stored but not used until metric threshold alerts are implemented.
-
-`QtQuick.Dialogs` must be installed. On Ubuntu 26.04 the runtime QML package is `qml6-module-qtquick-dialogs`; check with `dpkg-query -W -f='${Status}\n' qml6-module-qtquick-dialogs`. No network use or automatic updates are added.
-
-## v0.0.13 — compact font chooser and Appearance settings
-
-- **Appearance → Size and spacing** now contains the width slider and exact pixel-width field. The width setting, keyboard behaviour and Wayland exclusive zone are unchanged.
-- **Docking** retains monitor, dock edge, reserved workspace and bottom Plasma panel clearance.
-- The font-family dropdown and oversized native font dialog are replaced with a compact, searchable in-window popup. Installed font families are discovered only on opening and shown in a virtualized list. You can preview and choose a family without modifying the font size.
-- Font size remains an independent 8–26 pixel field; this avoids the `-1` size reported by the former platform font picker.
-- Saves all settings in the project's `.runtime/config` directory. No KDE changes or automatic downloads.
-
-## v0.0.14 — bundled category icons
-
-- Five original white symbolic SVG icons are bundled as **CPU**, **RAM**, **GPU**,
-  **Drives**, and **Network**. They appear immediately to the **left** of each
-  sidebar category heading and in the corresponding Settings hardware tabs.
-- Settings → Appearance → **Section icons** adjusts the sidebar icon size between
-  **12 and 36 pixels** (default 20), saved in
-  `.runtime/config/sidebar-diagnostics.ini` as `appearance/sectionIconSize`.
-  Tab icons are capped at 24 px to keep the seven tabs compact.
-- The app uses SVG via Qt's image loader when available, with included PNG
-  fallbacks. No KDE/Breeze icon theme or new system packages are required.
-- No sensor, GPU identification, network, transparency, margin, or docking logic
-  was changed. Run the WReX build and tests to validate the QML runtime.
-
-## v0.0.15 — Settings window size, tab contrast and icons
-
-The Settings window's dimensions are saved to `ui/settingsWindowWidth` and `ui/settingsWindowHeight` in `.runtime/config/sidebar-diagnostics.ini` when resized (debounced) or closed. Default: 960 × 1160 logical pixels. On larger screens the **Appearance** page's natural height determines the minimum Settings height; smaller screens limit the minimum to the usable screen and retain vertical scrolling. The window's width minimum is 860 logical pixels when the display can accommodate it. Settings changes do not affect layer-shell docking or KDE's actual panel configuration.
-
-Tabs use a dark, borderless appearance with a thin blue active indicator. Both sidebar and Settings category icons load the project's bundled transparent PNG renderings derived from the SVG artwork. System/KDE icons are never used. Existing icon-size and text-size preferences remain unchanged.
-
-Upgrade from an unmodified v0.0.14 source using `scripts/upgrade-from-v0.0.14.py` in the ZIP. The upgrader preserves `.runtime/`, `build/`, `.updates/` and local application preferences. Run `scripts/build-local.sh` on WReX to compile and execute unit tests, then live-test resize persistence and icon appearance.
-
-## v0.0.16 — Settings window sizing fix
-
-Version v0.0.15 could calculate an invalid minimum if `screen.availableGeometry` was still 0 by 0 when QML created the Settings window. It could then save that tiny size. v0.0.16 falls back to normal screen dimensions until Qt reports usable screen geometry, enforces a minimum 960 × 1160 logical pixel window where screen space permits, and restores requested geometry after showing. Saved dimensions from the earlier bug are repaired automatically; manual resizes above the minimum are still remembered. On smaller screens the window fits the available display and its tabs remain scrollable. No KDE configuration or sidebar docking changes.
-
-Upgrade using `scripts/upgrade-from-v0.0.15.py`; the guarded updater preserves project-local `.runtime`, `build` and `.updates` folders. Run `scripts/build-local.sh` then `scripts/run-local.sh` on WReX to compile and live test.
+**After upgrading:** quit and restart Sidebar Diagnostics so the running GUI and its private drive helper use the same protocol version.

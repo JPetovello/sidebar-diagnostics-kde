@@ -1,4 +1,5 @@
 #include "ProcParsing.h"
+#include "RateUnits.h"
 #include <QtTest>
 
 class ProcParsingTest : public QObject {
@@ -28,6 +29,14 @@ private Q_SLOTS:
         QCOMPARE(cores[0].total, quint64(100));
         QCOMPARE(cores[1].idle, quint64(90));
     }
+    void combinedCpuSnapshot()
+    {
+        const auto s = ProcParsing::cpuSnapshot("cpu 1 2 3 4 5 6 7 8 9 10\n"
+            "cpu0 1 2 3 4\ncpu8192 4 3 2 1\ncpuX 1 2 3 4\ncpu65536 1 2 3 4\n");
+        QCOMPARE(s.aggregate.total, quint64(36));
+        QCOMPARE(s.cores.size(), 2);
+        QCOMPARE(s.cores.value(8192).idle, quint64(1));
+    }
     void blockIoSectorsParsed()
     {
         const auto sample = ProcParsing::diskCounters("100 0 420 5 50 0 220 10 0 0 0");
@@ -38,10 +47,27 @@ private Q_SLOTS:
     }
     void memoryFromProc()
     {
-        const auto mem = ProcParsing::memory("MemTotal: 32768 kB\nMemFree: 512 kB\nMemAvailable: 8192 kB\n");
+        const auto mem = ProcParsing::memory(
+            "MemTotal: 32768 kB\nMemFree: 512 kB\nMemAvailable: 8192 kB\n"
+            "Cached: 4096 kB\nSwapTotal: 2048 kB\nSwapFree: 1024 kB\n");
         QVERIFY(mem.valid);
         QCOMPARE(mem.totalKiB, quint64(32768));
         QCOMPARE(mem.availableKiB, quint64(8192));
+        QVERIFY(mem.hasCache);
+        QCOMPARE(mem.cachedKiB, quint64(4096));
+        QVERIFY(mem.hasSwap);
+        QCOMPARE(mem.swapTotalKiB - mem.swapFreeKiB, quint64(1024));
+        const auto noSwap = ProcParsing::memory("MemTotal: 32768 kB\nMemAvailable: 8192 kB\n");
+        QVERIFY(noSwap.valid);
+        QVERIFY(!noSwap.hasSwap);
+    }
+    void rateFormattingUsesRealDecimalUnits()
+    {
+        QCOMPARE(RateUnits::formatKiBPerSecond(0), QStringLiteral("0 B/s"));
+        QCOMPARE(RateUnits::formatKiBPerSecond(12500), QStringLiteral("12.80 MB/s"));
+        QCOMPARE(RateUnits::formatKiBPerSecond(10), QStringLiteral("10.2 KB/s"));
+        QCOMPARE(RateUnits::toMBPerSecond(12500), 12.8);
+        QCOMPARE(RateUnits::formatKiBPerSecond(-1), QStringLiteral("Unavailable"));
     }
     void memoryRejectsMissingOrInvalidValues()
     {

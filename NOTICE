@@ -1,0 +1,14 @@
+Sidebar Diagnostics for KDE Plasma
+Copyright (c) 2026 Jeff Petovello
+SPDX-License-Identifier: GPL-3.0-or-later
+
+This software is released under the GNU General Public License,
+version 3 or (at your option) any later version. The complete licence
+text is supplied in the LICENSE file.
+
+Inspired by the Windows Sidebar Diagnostics application by ArcadeRenegade:
+https://github.com/ArcadeRenegade/SidebarDiagnostics
+
+The original project is credited for inspiration; this native Linux
+implementation does not bundle its Windows binaries or third-party submodule.
+No endorsement by ArcadeRenegade is claimed.

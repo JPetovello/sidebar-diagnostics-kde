@@ -64,7 +64,7 @@ ApplicationWindow {
                 dock.saveSettingsWindowSize(Math.round(settingsWindow.width), Math.round(settingsWindow.height))
         }
     }
-    title: "Sidebar Diagnostics — Settings"
+    title: "Sidebar Diagnostics for KDE Plasma — Settings"
     color: "#111923"
     palette.window: "#111923"
     palette.windowText: "#e6edf5"
@@ -75,6 +75,8 @@ ApplicationWindow {
     palette.highlight: "#67b7f7"
     property color textColor: "#e6edf5"
     property color subtleColor: "#a8bbcf"
+    property bool originalProjectLinkFailed: false
+    property bool releasesLinkFailed: false
     property string widthError: ""
     property string fontSizeError: ""
     property string textColorError: ""
@@ -203,7 +205,7 @@ ApplicationWindow {
                 }
                 Item { Layout.fillWidth: true }
                 Label {
-                    text: "Current: " + dock.fontFamily
+                    textFormat: Text.PlainText; text: "Current: " + dock.fontFamily
                     color: settingsWindow.subtleColor
                     font.pixelSize: 12
                     elide: Text.ElideRight
@@ -233,7 +235,7 @@ ApplicationWindow {
                         highlighted: fontChooser.pendingFamily === modelData
                         onClicked: fontChooser.pendingFamily = modelData
                         contentItem: Text {
-                            text: fontRow.text
+                            textFormat: Text.PlainText; text: fontRow.text
                             color: "#e6edf5"
                             font.pixelSize: 13
                             elide: Text.ElideRight
@@ -275,8 +277,8 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                Button { text: "Cancel"; onClicked: fontChooser.close() }
-                Button {
+                DarkButton { text: "Cancel"; onClicked: fontChooser.close() }
+                DarkButton {
                     text: "Use font"
                     enabled: fontChooser.pendingFamily.length > 0
                     onClicked: {
@@ -339,7 +341,7 @@ ApplicationWindow {
     component ReadableCheckBox: CheckBox {
         id: readableCheck
         contentItem: Text {
-            text: readableCheck.text
+            textFormat: Text.PlainText; text: readableCheck.text
             font: readableCheck.font
             color: readableCheck.enabled ? "#e6edf5" : "#a8bbcf"
             verticalAlignment: Text.AlignVCenter
@@ -349,15 +351,63 @@ ApplicationWindow {
         }
     }
 
+    // Consistent dark Buttons in development and installed builds, independent
+    // of the Qt Quick Controls platform style. No global KDE theme changes.
+    component DarkButton: Button {
+        id: darkButton
+        leftPadding: 10
+        rightPadding: 10
+        topPadding: 6
+        bottomPadding: 6
+        contentItem: Text {
+            text: darkButton.text
+            font: darkButton.font
+            color: darkButton.enabled ? "#e6edf5" : "#8fa3b5"
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        background: Rectangle {
+            implicitWidth: 80
+            implicitHeight: 32
+            radius: 4
+            border.color: "#35475a"
+            color: !darkButton.enabled ? "#1b2837"
+                    : darkButton.down ? "#36536c"
+                    : darkButton.hovered ? "#30455b" : "#26374b"
+        }
+    }
+
     component ReadableTabButton: TabButton {
         id: readableTab
         property string iconName: ""
+        // Keep the entire icon + title inside its tab. Qt's default equal-width
+        // distribution clips longer names such as Appearance on a 960px window.
+        // A measured minimum also works with larger icon sizes and font scaling.
+        TextMetrics {
+            id: tabLabelMetrics
+            text: readableTab.text
+            font.pixelSize: 13
+            font.bold: true  // reserve space for selected/emboldened labels
+        }
+        readonly property real naturalTabWidth: Math.max(
+            76,
+            Math.ceil(tabLabelMetrics.advanceWidth)
+              + Math.min(dock.sectionIconSize, iconName === "about" ? 22 : 24)
+              + 5 + 22)  // icon/text gap and breathing room on both sides
+        width: naturalTabWidth + settingsTabs.extraWidthPerTab
         contentItem: RowLayout {
             spacing: 5
             Item { Layout.fillWidth: true }
+            AboutIcon {
+                visible: readableTab.iconName === "about"
+                pixelSize: Math.min(dock.sectionIconSize, 22)
+                Layout.preferredWidth: visible ? pixelSize : 0
+                Layout.preferredHeight: visible ? pixelSize : 0
+            }
             SectionIcon {
-                visible: readableTab.iconName.length > 0
-                iconName: readableTab.iconName || "cpu"
+                visible: readableTab.iconName.length > 0 && readableTab.iconName !== "about"
+                iconName: readableTab.iconName === "about" ? "cpu" : (readableTab.iconName || "cpu")
                 pixelSize: Math.min(dock.sectionIconSize, 24)
                 Layout.preferredWidth: visible ? pixelSize : 0
                 Layout.preferredHeight: visible ? pixelSize : 0
@@ -390,22 +440,18 @@ ApplicationWindow {
     }
 
     // Each hardware page shows just that family's dynamically discovered readings.
-    // Hidden delegates contribute zero layout height, including when a CPU has fewer threads.
+    // The filtered models omit unrelated metrics before creating delegates.
     component MetricChoices: ColumnLayout {
         id: metricChoices
-        property string prefix: ""
-        property bool includeLogical: false
+        property var metricModel
         spacing: 3
         Repeater {
-            model: sensorsModel
+            model: metricChoices.metricModel
             delegate: Item {
                 required property string sensorId
                 required property string label
-                readonly property bool belongs: sensorId.startsWith(metricChoices.prefix)
-                                                 && (metricChoices.includeLogical || !sensorId.startsWith("cpu.core."))
-                visible: belongs
                 Layout.fillWidth: true
-                Layout.preferredHeight: belongs ? metricOption.implicitHeight + 4 : 0
+                Layout.preferredHeight: metricOption.implicitHeight + 4
                 ReadableCheckBox {
                     id: metricOption
                     anchors.left: parent.left
@@ -467,8 +513,11 @@ ApplicationWindow {
             Layout.fillWidth: true
         }
         Label {
-            text: "Hardware-specific monitoring, docking, and appearance. Changes save immediately."
-            color: settingsWindow.subtleColor
+            readonly property bool saveError: dock.settingsError || monitorPrefs.settingsError || graphPrefs.settingsError
+            text: saveError
+                ? "A settings read or save failed during this session. Changes may not survive restart. Check configuration directory permissions and free space."
+                : "Hardware-specific monitoring, docking, and appearance. Changes save immediately."
+            color: saveError ? "#ffb86c" : settingsWindow.subtleColor
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
         }
@@ -477,20 +526,249 @@ ApplicationWindow {
             Layout.fillWidth: true
             spacing: 3
             padding: 0
+            // Use content-aware tab widths. Share remaining room equally so
+            // all nine tabs fill the bar at normal window sizes. When the
+            // window is narrower, Qt TabBar's built-in flicking handles overflow.
+            readonly property real naturalTabsWidth: {
+                let sum = 0
+                for (let i = 0; i < count; ++i) {
+                    const tab = itemAt(i)
+                    if (tab) sum += tab.naturalTabWidth
+                }
+                return sum
+            }
+            readonly property real extraWidthPerTab: count > 0
+                ? Math.max(0, width - naturalTabsWidth - (count - 1) * spacing) / count
+                : 0
             background: Rectangle { color: "#111923" }
+            ReadableTabButton { text: "About"; iconName: "about" }
             ReadableTabButton { text: "CPU"; iconName: "cpu" }
-            ReadableTabButton { text: "GPU"; iconName: "gpu" }
             ReadableTabButton { text: "RAM"; iconName: "ram" }
+            ReadableTabButton { text: "GPU"; iconName: "gpu" }
             ReadableTabButton { text: "Drives"; iconName: "disk" }
             ReadableTabButton { text: "Network"; iconName: "network" }
-            ReadableTabButton { text: "Graphs" }
-            ReadableTabButton { text: "Docking" }
-            ReadableTabButton { text: "Appearance" }
+            ReadableTabButton { text: "Graphs"; iconName: "graphs" }
+            ReadableTabButton { text: "Docking"; iconName: "docking" }
+            ReadableTabButton { text: "Appearance"; iconName: "appearance" }
         }
         StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             currentIndex: settingsTabs.currentIndex
+
+            ScrollView {
+                id: aboutScroll
+                clip: true
+                ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                contentWidth: availableWidth
+                ColumnLayout {
+                    width: aboutScroll.availableWidth
+                    spacing: 14
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: aboutHeading.implicitHeight + 42
+                        radius: 7
+                        color: "#1d2b3c"
+                        border.color: "#334658"
+                        RowLayout {
+                            id: aboutHeading
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 20
+                            spacing: 17
+                            AboutIcon {
+                                pixelSize: 60
+                                Layout.preferredWidth: 60
+                                Layout.preferredHeight: 60
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 5
+                                Label {
+                                    text: "Sidebar Diagnostics for KDE Plasma"
+                                    color: settingsWindow.textColor
+                                    font.pixelSize: 21
+                                    font.bold: true
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                                Label {
+                                    text: "Version " + Qt.application.version
+                                    color: settingsWindow.subtleColor
+                                    font.pixelSize: 14
+                                }
+                                Label {
+                                    text: "Native KDE Plasma 6 / Wayland hardware-monitoring sidebar"
+                                    color: settingsWindow.subtleColor
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: updateDetails.implicitHeight + 32
+                        radius: 7
+                        color: "#1d2b3c"
+                        border.color: "#334658"
+                        ColumnLayout {
+                            id: updateDetails
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 16
+                            spacing: 10
+                            Label {
+                                text: "UPDATES AND DOWNLOADS"
+                                font.bold: true
+                                color: settingsWindow.textColor
+                            }
+                            Label {
+                                text: "Release downloads: DEB and source archives on GitHub Releases."
+                                color: settingsWindow.subtleColor
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                DarkButton {
+                                    text: updateChecker.checking ? "Checking…" : "Check for Updates"
+                                    enabled: !updateChecker.checking
+                                    onClicked: updateChecker.checkNow()
+                                }
+                                DarkButton {
+                                    text: "GitHub Releases"
+                                    onClicked: settingsWindow.releasesLinkFailed = !externalLinks.openReleases()
+                                }
+                            }
+                            Label {
+                                visible: settingsWindow.releasesLinkFailed
+                                text: "Browser launch failed. Open: https://github.com/JPetovello/sidebar-diagnostics-kde/releases"
+                                color: "#ffb7a8"
+                                wrapMode: Text.WrapAnywhere
+                                Layout.fillWidth: true
+                            }
+                            Label {
+                                text: updateChecker.statusText
+                                color: updateChecker.updateAvailable ? "#9fd4ac" : settingsWindow.subtleColor
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                            Label {
+                                text: "Checks public GitHub releases only. Private releases are not accessible to this check. No automatic checking, downloads or installation."
+                                color: settingsWindow.subtleColor
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+                    Label {
+                        text: "ABOUT THIS APPLICATION"
+                        color: settingsWindow.textColor
+                        font.bold: true
+                    }
+                    Label {
+                        text: "Monitor CPU, GPU, memory, mounted drives and network activity in a configurable sidebar. Adjust sensors, graphs, docking and appearance using the tabs above."
+                        color: settingsWindow.subtleColor
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: originalProjectDetails.implicitHeight + 32
+                        radius: 7
+                        color: "#1d2b3c"
+                        border.color: "#334658"
+                        ColumnLayout {
+                            id: originalProjectDetails
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 16
+                            spacing: 10
+                            Label {
+                                text: "ORIGINAL PROJECT CREDIT"
+                                font.bold: true
+                                color: settingsWindow.textColor
+                            }
+                            Label {
+                                text: "Inspired by Sidebar Diagnostics for Windows, created by ArcadeRenegade."
+                                color: settingsWindow.subtleColor
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                            DarkButton {
+                                text: "ArcadeRenegade on GitHub"
+                                onClicked: settingsWindow.originalProjectLinkFailed = !externalLinks.openOriginalProject()
+                            }
+                            TextField {
+                                visible: settingsWindow.originalProjectLinkFailed
+                                text: "https://github.com/ArcadeRenegade/SidebarDiagnostics"
+                                readOnly: true
+                                selectByMouse: true
+                                Layout.fillWidth: true
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Could not launch your browser. Select and copy this URL."
+                            }
+                        }
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: licenseDetails.implicitHeight + 32
+                        radius: 7
+                        color: "#1d2b3c"
+                        border.color: "#334658"
+                        ColumnLayout {
+                            id: licenseDetails
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 16
+                            spacing: 8
+                            Label { text: "LICENCE"; font.bold: true; color: settingsWindow.textColor }
+                            Label {
+                                text: "GNU General Public License version 3 or later (GPL-3.0-or-later)."
+                                color: settingsWindow.subtleColor
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                            Label {
+                                text: "Full licence and copyright notices are included with the installed application and source archive."
+                                color: settingsWindow.subtleColor
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: aboutDetails.implicitHeight + 32
+                        radius: 7
+                        color: "#1d2b3c"
+                        border.color: "#334658"
+                        ColumnLayout {
+                            id: aboutDetails
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 16
+                            spacing: 10
+                            Label { text: "PRIVACY AND CONFIGURATION"; font.bold: true; color: settingsWindow.textColor }
+                            Label {
+                                text: "Sensor monitoring is local and read-only. Settings are stored locally; graph history stays in memory. No telemetry or automatic updates. The optional public IPv4 lookup may contact api4.ipify.org if enabled."
+                                color: settingsWindow.subtleColor
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
+            }
 
             ScrollView {
                 id: cpuScroll
@@ -520,7 +798,7 @@ ApplicationWindow {
                             anchors.margins: 9
                             spacing: 7
                             Label {
-                                text: sensorsModel.cpuModelName
+                                textFormat: Text.PlainText; text: sensorsModel.cpuModelName
                                 color: settingsWindow.textColor
                                 font.pixelSize: 15
                                 font.bold: true
@@ -532,8 +810,8 @@ ApplicationWindow {
                                 columns: 2
                                 rowSpacing: 8
                                 columnSpacing: 18
-                                Label { text: "Manufacturer: " + sensorsModel.cpuVendor; color: settingsWindow.subtleColor }
-                                Label { text: "Architecture: " + sensorsModel.cpuArchitecture; color: settingsWindow.subtleColor }
+                                Label { textFormat: Text.PlainText; text: "Manufacturer: " + sensorsModel.cpuVendor; color: settingsWindow.subtleColor }
+                                Label { textFormat: Text.PlainText; text: "Architecture: " + sensorsModel.cpuArchitecture; color: settingsWindow.subtleColor }
                                 Label {
                                     text: "Physical cores: " + (sensorsModel.cpuPhysicalCores > 0
                                            ? sensorsModel.cpuPhysicalCores : "Not reported")
@@ -564,11 +842,11 @@ ApplicationWindow {
                             placeholderText: "Use detected CPU name"
                             onAccepted: monitorPrefs.setCustomHardwareName("CPU", sensorsModel.cpuHardwareId, text)
                         }
-                        Button {
+                        DarkButton {
                             text: "Apply"
                             onClicked: monitorPrefs.setCustomHardwareName("CPU", sensorsModel.cpuHardwareId, cpuNameField.text)
                         }
-                        Button {
+                        DarkButton {
                             text: "Reset"
                             onClicked: {
                                 monitorPrefs.setCustomHardwareName("CPU", sensorsModel.cpuHardwareId, "")
@@ -577,17 +855,17 @@ ApplicationWindow {
                         }
                     }
                     Label { text: "CPU READINGS"; color: settingsWindow.textColor; font.bold: true }
-                    MetricChoices { prefix: "cpu."; Layout.fillWidth: true }
+                    MetricChoices { metricModel: cpuMetrics; Layout.fillWidth: true }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#405469" }
                     RowLayout {
                         Layout.fillWidth: true
                         Label { text: "INDIVIDUAL LOGICAL PROCESSORS"; color: settingsWindow.textColor; font.bold: true }
                         Item { Layout.fillWidth: true }
-                        Button {
+                        DarkButton {
                             text: "Enable all"
                             onClicked: monitorPrefs.setCpuCoreMetricsEnabled(sensorsModel.cpuLogicalProcessorIds, true)
                         }
-                        Button {
+                        DarkButton {
                             text: "Disable all"
                             onClicked: monitorPrefs.setCpuCoreMetricsEnabled(sensorsModel.cpuLogicalProcessorIds, false)
                         }
@@ -619,6 +897,31 @@ ApplicationWindow {
             }
 
             ScrollView {
+                id: ramScroll
+                clip: true
+                ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                contentWidth: availableWidth
+                ColumnLayout {
+                    width: ramScroll.availableWidth
+                    spacing: 10
+                    Label { text: "MEMORY MONITORING"; color: settingsWindow.textColor; font.bold: true }
+                    ReadableCheckBox {
+                        text: "Show RAM section"
+                        checked: (monitorPrefs.revision >= 0) && monitorPrefs.categoryEnabled("RAM")
+                        onClicked: monitorPrefs.setCategoryEnabled("RAM", checked)
+                    }
+                    Label { text: "System memory"; color: settingsWindow.subtleColor }
+                    MetricChoices { metricModel: memoryMetrics; Layout.fillWidth: true }
+                    Label {
+                        text: "DRAM voltage and frequency are not shown unless reliable local sensors expose them."
+                        color: settingsWindow.subtleColor
+                        wrapMode: Text.WordWrap; Layout.fillWidth: true
+                    }
+                }
+            }
+
+            ScrollView {
                 id: gpuScroll
                 clip: true
                 ScrollBar.vertical.policy: ScrollBar.AsNeeded
@@ -634,7 +937,7 @@ ApplicationWindow {
                         onClicked: monitorPrefs.setCategoryEnabled("GPU", checked)
                     }
                     Label {
-                        text: sensorsModel.gpuModelName.length ? sensorsModel.gpuModelName : "GPU detection pending or unavailable"
+                        textFormat: Text.PlainText; text: sensorsModel.gpuModelName.length ? sensorsModel.gpuModelName : "GPU detection pending or unavailable"
                         color: settingsWindow.textColor
                         font.pixelSize: 15; font.bold: true
                         Layout.fillWidth: true
@@ -656,12 +959,12 @@ ApplicationWindow {
                             enabled: sensorsModel.gpuHardwareId.length > 0
                             onAccepted: monitorPrefs.setCustomHardwareName("GPU", sensorsModel.gpuHardwareId, text)
                         }
-                        Button {
+                        DarkButton {
                             text: "Apply"
                             enabled: sensorsModel.gpuHardwareId.length > 0
                             onClicked: monitorPrefs.setCustomHardwareName("GPU", sensorsModel.gpuHardwareId, gpuNameField.text)
                         }
-                        Button {
+                        DarkButton {
                             text: "Reset"
                             enabled: sensorsModel.gpuHardwareId.length > 0
                             onClicked: {
@@ -671,37 +974,12 @@ ApplicationWindow {
                         }
                     }
                     Label { text: "GPU READINGS"; color: settingsWindow.textColor; font.bold: true }
-                    MetricChoices { prefix: "gpu."; Layout.fillWidth: true }
+                    MetricChoices { metricModel: gpuMetrics; Layout.fillWidth: true }
                     Label {
                         text: "CPU and GPU temperature readings can be switched independently in their own tabs. Only readings exposed by the GPU driver appear."
                         color: settingsWindow.subtleColor
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true
-                    }
-                }
-            }
-
-            ScrollView {
-                id: ramScroll
-                clip: true
-                ScrollBar.vertical.policy: ScrollBar.AsNeeded
-                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-                contentWidth: availableWidth
-                ColumnLayout {
-                    width: ramScroll.availableWidth
-                    spacing: 10
-                    Label { text: "MEMORY MONITORING"; color: settingsWindow.textColor; font.bold: true }
-                    ReadableCheckBox {
-                        text: "Show RAM section"
-                        checked: (monitorPrefs.revision >= 0) && monitorPrefs.categoryEnabled("RAM")
-                        onClicked: monitorPrefs.setCategoryEnabled("RAM", checked)
-                    }
-                    Label { text: "System memory"; color: settingsWindow.subtleColor }
-                    MetricChoices { prefix: "memory."; Layout.fillWidth: true }
-                    Label {
-                        text: "DRAM voltage and frequency are not shown unless reliable local sensors expose them."
-                        color: settingsWindow.subtleColor
-                        wrapMode: Text.WordWrap; Layout.fillWidth: true
                     }
                 }
             }
@@ -755,7 +1033,7 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                 }
                                 Label {
-                                    text: volumeBox.modelData.filesystem + (volumeBox.modelData.device.length ? " · " + volumeBox.modelData.device : "")
+                                    textFormat: Text.PlainText; text: volumeBox.modelData.filesystem + (volumeBox.modelData.device.length ? " · " + volumeBox.modelData.device : "")
                                     color: settingsWindow.subtleColor
                                     font.pixelSize: 11
                                     Layout.leftMargin: 28
@@ -781,7 +1059,11 @@ ApplicationWindow {
                                             text: modelData.title
                                             checked: (monitorPrefs.revision >= 0)
                                                      && monitorPrefs.driveMetricEnabled(volumeBox.mount, modelData.key)
-                                            enabled: monitorPrefs.driveEnabled(volumeBox.mount)
+                                            // Drive-enabled is an invokable, not a NOTIFY Q_PROPERTY.
+                                            // Depend on revision so enabling a drive refreshes
+                                            // its individual metric checkboxes immediately.
+                                            enabled: (monitorPrefs.revision >= 0)
+                                                     && monitorPrefs.driveEnabled(volumeBox.mount)
                                             onClicked: monitorPrefs.setDriveMetricEnabled(volumeBox.mount, modelData.key, checked)
                                         }
                                     }
@@ -885,14 +1167,22 @@ ApplicationWindow {
                             }
                         }
                     }
-                    ReadableCheckBox {
-                        text: "Show public IPv4 (api4.ipify.org)"
-                        checked: monitorPrefs.publicIpVisible
-                        onClicked: monitorPrefs.publicIpVisible = checked
+                    RowLayout {
                         Layout.fillWidth: true
+                        ReadableCheckBox {
+                            text: "Show public IPv4 (api4.ipify.org)"
+                            checked: monitorPrefs.publicIpVisible
+                            onClicked: monitorPrefs.publicIpVisible = checked
+                            Layout.fillWidth: true
+                        }
+                        DarkButton {
+                            text: "Refresh public IPv4"
+                            enabled: publicIp.enabled && !publicIp.busy
+                            onClicked: publicIp.refresh()
+                        }
                     }
                     Label {
-                        text: "Public IPv4 is requested over HTTPS only when enabled. --no-public-ip overrides this preference."
+                        text: "Public IPv4 is requested over HTTPS only when enabled. --no-public-ip overrides this preference. Status: " + publicIp.status
                         color: settingsWindow.subtleColor
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true
@@ -910,18 +1200,18 @@ ApplicationWindow {
                     width: graphsScroll.availableWidth
                     spacing: 11
                     Label {
-                        text: "GRAPH APPEARANCE"
+                        text: "VISUALIZATION DEFAULTS"
                         color: settingsWindow.textColor
                         font.bold: true
                     }
                     ReadableCheckBox {
-                        text: "Show graphs in the sidebar"
+                        text: "Show visualizations in the sidebar"
                         checked: graphPrefs.graphsVisible
                         onClicked: graphPrefs.graphsVisible = checked
                     }
                     RowLayout {
                         Layout.fillWidth: true
-                        Label { text: "History range"; color: settingsWindow.textColor }
+                        Label { text: "Optional line history"; color: settingsWindow.textColor }
                         ComboBox {
                             Layout.fillWidth: true
                             model: ["15 seconds", "30 seconds", "1 minute", "5 minutes", "15 minutes"]
@@ -970,8 +1260,8 @@ ApplicationWindow {
                             maximumLength: 7
                             onAccepted: settingsWindow.applyGraphGlobalColor()
                         }
-                        Button { text: "Apply"; onClicked: settingsWindow.applyGraphGlobalColor() }
-                        Button {
+                        DarkButton { text: "Apply"; onClicked: settingsWindow.applyGraphGlobalColor() }
+                        DarkButton {
                             text: "Choose…"
                             onClicked: {
                                 graphColorPicker.groupId = ""
@@ -990,7 +1280,7 @@ ApplicationWindow {
                         spacing: 8
                         Repeater {
                             model: ["#67B7F7", "#F59E0B", "#EF4444", "#22C55E", "#A855F7", "#EC4899", "#FFFFFF"]
-                            delegate: Button {
+                            delegate: DarkButton {
                                 id: swatchButton
                                 required property string modelData
                                 Layout.preferredWidth: 35
@@ -1009,9 +1299,9 @@ ApplicationWindow {
                         Item { Layout.fillWidth: true }
                     }
                     Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#405469" }
-                    Label { text: "INDIVIDUAL SECTION GRAPHS"; font.bold: true; color: settingsWindow.textColor }
+                    Label { text: "PER-SECTION VISUALIZATION"; font.bold: true; color: settingsWindow.textColor }
                     Label {
-                        text: "Each section starts with the default colour. Choose a separate colour or hide its graph."
+                        text: "Standard bars and readings are the default. Choose a line graph or no visualization per section. Colours apply to both bars and lines."
                         color: settingsWindow.subtleColor
                         Layout.fillWidth: true; wrapMode: Text.WordWrap
                     }
@@ -1030,12 +1320,24 @@ ApplicationWindow {
                                 ? graphPrefs.colorFor(groupId) : "#67B7F7"
                             Layout.fillWidth: true
                             spacing: 8
-                            ReadableCheckBox {
+                            Label {
                                 text: graphSectionRow.modelData.label
-                                checked: (graphSectionRow.graphRevision >= 0)
-                                    && graphPrefs.sectionEnabled(graphSectionRow.groupId)
-                                Layout.preferredWidth: 132
-                                onClicked: graphPrefs.setSectionEnabled(graphSectionRow.groupId, checked)
+                                color: settingsWindow.textColor
+                                Layout.preferredWidth: 90
+                            }
+                            ComboBox {
+                                Layout.preferredWidth: 145
+                                model: ["Standard", "Line graph", "None"]
+                                currentIndex: {
+                                    const mode = graphSectionRow.graphRevision >= 0
+                                        ? graphPrefs.visualizationModeFor(graphSectionRow.groupId)
+                                        : "standard"
+                                    return mode === "line" ? 1 : mode === "none" ? 2 : 0
+                                }
+                                onActivated: function(index) {
+                                    graphPrefs.setVisualizationModeFor(graphSectionRow.groupId,
+                                        ["standard", "line", "none"][index])
+                                }
                             }
                             Rectangle {
                                 Layout.preferredWidth: 28; Layout.preferredHeight: 24
@@ -1047,7 +1349,7 @@ ApplicationWindow {
                                 color: settingsWindow.subtleColor
                                 Layout.fillWidth: true
                             }
-                            Button {
+                            DarkButton {
                                 text: "Choose…"
                                 onClicked: {
                                     graphColorPicker.groupId = graphSectionRow.groupId
@@ -1055,7 +1357,7 @@ ApplicationWindow {
                                     graphColorPicker.open()
                                 }
                             }
-                            Button {
+                            DarkButton {
                                 text: "Default"
                                 enabled: (graphSectionRow.graphRevision >= 0)
                                     && graphPrefs.hasColorOverride(graphSectionRow.groupId)
@@ -1105,12 +1407,12 @@ ApplicationWindow {
                         }
                     }
                     Label {
-                        text: "Illustrative preview, not live sensor data. Existing section sparklines retain their compact layout."
+                        text: "Illustrative line preview, not live sensor data. Line thickness, grid and history settings apply only when a section uses Line graph."
                         color: settingsWindow.subtleColor
                         Layout.fillWidth: true; wrapMode: Text.WordWrap
                     }
-                    Button {
-                        text: "Restore graph defaults"
+                    DarkButton {
+                        text: "Restore visualization defaults"
                         onClicked: graphPrefs.restoreDefaults()
                     }
                 }
@@ -1184,7 +1486,7 @@ ApplicationWindow {
                             font.pixelSize: 11
                         }
                         Item { Layout.fillWidth: true }
-                        Button {
+                        DarkButton {
                             text: "Default (56 px)"
                             enabled: dock.layerMode
                             onClicked: dock.bottomPanelClearance = 56
@@ -1242,7 +1544,7 @@ ApplicationWindow {
                             onAccepted: settingsWindow.applyWidth()
                         }
                         Label { text: "px"; color: settingsWindow.subtleColor }
-                        Button { text: "Apply"; onClicked: settingsWindow.applyWidth() }
+                        DarkButton { text: "Apply"; onClicked: settingsWindow.applyWidth() }
                         Item { Layout.fillWidth: true }
                     }
                     Connections {
@@ -1333,7 +1635,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                         }
-                        Button {
+                        DarkButton {
                             text: "Choose font…"
                             onClicked: settingsWindow.openFontChooser()
                         }
@@ -1348,7 +1650,7 @@ ApplicationWindow {
                             inputMethodHints: Qt.ImhDigitsOnly
                             onAccepted: settingsWindow.applyFontSize()
                         }
-                        Button { text: "Apply"; onClicked: settingsWindow.applyFontSize() }
+                        DarkButton { text: "Apply"; onClicked: settingsWindow.applyFontSize() }
                         Label { text: "8–26 px"; color: settingsWindow.subtleColor }
                     }
                     Label {
@@ -1370,8 +1672,8 @@ ApplicationWindow {
                             maximumLength: 7
                             onAccepted: settingsWindow.applyTextColor()
                         }
-                        Button { text: "Apply"; onClicked: settingsWindow.applyTextColor() }
-                        Button {
+                        DarkButton { text: "Apply"; onClicked: settingsWindow.applyTextColor() }
+                        DarkButton {
                             text: "Choose…"
                             onClicked: { normalColorPicker.selectedColor = dock.textColor; normalColorPicker.open() }
                         }
@@ -1395,8 +1697,8 @@ ApplicationWindow {
                             maximumLength: 7
                             onAccepted: settingsWindow.applyAlertColor()
                         }
-                        Button { text: "Apply"; onClicked: settingsWindow.applyAlertColor() }
-                        Button {
+                        DarkButton { text: "Apply"; onClicked: settingsWindow.applyAlertColor() }
+                        DarkButton {
                             text: "Choose…"
                             onClicked: { alertColorPicker.selectedColor = dock.alertTextColor; alertColorPicker.open() }
                         }
@@ -1445,7 +1747,7 @@ ApplicationWindow {
                     }
                     RowLayout {
                         Layout.fillWidth: true
-                        Button {
+                        DarkButton {
                             text: "Restore typography defaults"
                             onClicked: {
                                 dock.fontFamily = Qt.application.font.family
@@ -1468,13 +1770,8 @@ ApplicationWindow {
         }
         RowLayout {
             Layout.fillWidth: true
-            Label {
-                text: "Saved inside the project — no KDE settings changed"
-                color: settingsWindow.subtleColor
-                font.pixelSize: 11
-                Layout.fillWidth: true
-            }
-            Button { text: "Close"; onClicked: settingsWindow.close() }
+            Item { Layout.fillWidth: true }
+            DarkButton { text: "Close"; onClicked: settingsWindow.close() }
         }
     }
 }

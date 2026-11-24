@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Sidebar Diagnostics for KDE Plasma
+GenericName=Hardware Monitor
+Comment=KDE Plasma system-monitoring sidebar
+Exec=sidebar-diagnostics-kde --layer-shell
+Icon=io.github.jpetovello.SidebarDiagnostics
+Terminal=false
+StartupNotify=true
+Categories=System;Monitor;

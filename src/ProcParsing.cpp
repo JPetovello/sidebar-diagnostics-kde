@@ -2,60 +2,47 @@
 
 namespace ProcParsing {
 
-CpuTotals cpuTotals(const QByteArray &procStat)
+namespace {
+CpuTotals parseCpuLine(const QList<QByteArray> &parts)
 {
-    for (const QByteArray &line : procStat.split('\n')) {
-        if (!line.startsWith("cpu ")) {
-            continue;
-        }
-        const QList<QByteArray> parts = line.simplified().split(' ');
-        if (parts.size() < 5) {
-            return {};
-        }
-        CpuTotals result;
-        // Count only the first eight counters: guest/guest_nice already appear
-        // in user/nice and must not be counted twice.
-        for (int i = 1; i < parts.size() && i <= 8; ++i) {
-            bool ok = false;
-            const quint64 value = parts[i].toULongLong(&ok);
-            if (!ok) {
-                return {};
-            }
-            result.total += value;
-            if (i == 4 || i == 5) {
-                result.idle += value; // idle + iowait
-            }
-        }
-        result.valid = result.total > 0;
-        return result;
+    if (parts.size() < 5) return {};
+    CpuTotals counters;
+    // guest and guest_nice are already counted in user and nice.
+    for (int i = 1; i < parts.size() && i <= 8; ++i) {
+        bool ok = false;
+        const quint64 value = parts[i].toULongLong(&ok);
+        if (!ok) return {};
+        counters.total += value;
+        if (i == 4 || i == 5) counters.idle += value;
     }
-    return {};
+    counters.valid = counters.total > 0;
+    return counters;
+}
 }
 
-QHash<int, CpuTotals> perCoreCpuTotals(const QByteArray &procStat)
+CpuSnapshot cpuSnapshot(const QByteArray &procStat)
 {
-    QHash<int, CpuTotals> result;
+    CpuSnapshot snapshot;
+    bool aggregateSeen = false;
     for (const QByteArray &line : procStat.split('\n')) {
-        const QList<QByteArray> parts = line.simplified().split(' ');
-        if (parts.size() < 5 || !parts[0].startsWith("cpu") || parts[0] == "cpu")
+        if (!line.startsWith("cpu")) continue;
+        const auto parts = line.simplified().split(' ');
+        if (parts[0] == "cpu") {
+            if (!aggregateSeen) snapshot.aggregate = parseCpuLine(parts);
+            aggregateSeen = true;
             continue;
-        bool indexOk = false;
-        const int cpuIndex = parts[0].mid(3).toInt(&indexOk);
-        if (!indexOk || cpuIndex < 0 || cpuIndex > 4096) continue;
-        CpuTotals counters;
-        bool valid = true;
-        for (int i = 1; i < parts.size() && i <= 8; ++i) {
-            bool ok = false;
-            const quint64 value = parts[i].toULongLong(&ok);
-            if (!ok) { valid = false; break; }
-            counters.total += value;
-            if (i == 4 || i == 5) counters.idle += value;
         }
-        counters.valid = valid && counters.total > 0;
-        if (counters.valid) result.insert(cpuIndex, counters);
+        bool ok = false;
+        const int index = parts[0].mid(3).toInt(&ok);
+        if (!ok || index < 0 || index > 65535) continue;
+        const auto counters = parseCpuLine(parts);
+        if (counters.valid) snapshot.cores.insert(index, counters);
     }
-    return result;
+    return snapshot;
 }
+
+CpuTotals cpuTotals(const QByteArray &procStat) { return cpuSnapshot(procStat).aggregate; }
+QHash<int, CpuTotals> perCoreCpuTotals(const QByteArray &procStat) { return cpuSnapshot(procStat).cores; }
 
 DiskCounters diskCounters(const QByteArray &sysfsStat)
 {
@@ -74,6 +61,8 @@ Memory memory(const QByteArray &procMeminfo)
     Memory result;
     bool foundTotal = false;
     bool foundAvailable = false;
+    bool foundSwapTotal = false;
+    bool foundSwapFree = false;
     for (const QByteArray &line : procMeminfo.split('\n')) {
         const QList<QByteArray> parts = line.simplified().split(' ');
         if (parts.size() < 2) {
@@ -86,10 +75,21 @@ Memory memory(const QByteArray &procMeminfo)
         } else if (parts[0] == "MemAvailable:") {
             result.availableKiB = parts[1].toULongLong(&ok);
             foundAvailable = ok;
+        } else if (parts[0] == "Cached:") {
+            result.cachedKiB = parts[1].toULongLong(&ok);
+            result.hasCache = ok;
+        } else if (parts[0] == "SwapTotal:") {
+            result.swapTotalKiB = parts[1].toULongLong(&ok);
+            foundSwapTotal = ok;
+        } else if (parts[0] == "SwapFree:") {
+            result.swapFreeKiB = parts[1].toULongLong(&ok);
+            foundSwapFree = ok;
         }
     }
     result.valid = foundTotal && foundAvailable && result.totalKiB > 0
                    && result.availableKiB <= result.totalKiB;
+    result.hasSwap = foundSwapTotal && foundSwapFree
+                     && result.swapFreeKiB <= result.swapTotalKiB;
     return result;
 }
 

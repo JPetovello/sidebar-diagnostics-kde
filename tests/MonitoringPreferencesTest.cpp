@@ -1,3 +1,4 @@
+#include <QFile>
 #include "MonitoringPreferences.h"
 
 #include <QTemporaryDir>
@@ -6,7 +7,17 @@
 class MonitoringPreferencesTest : public QObject {
     Q_OBJECT
 private Q_SLOTS:
+    void saveFailureIsReported() {
+        QTemporaryDir temp; QVERIFY(temp.isValid());
+        const QString blocked = temp.filePath("blocked");
+        QFile file(blocked); QVERIFY(file.open(QIODevice::WriteOnly)); file.close();
+        MonitoringPreferences prefs(blocked + "/settings.ini");
+        prefs.setPublicIpVisible(true);
+        QVERIFY(prefs.settingsError());
+    }
+
     void physicalAndVirtualDefaults();
+    void publicIpRequiresExplicitOptIn();
     void persistedChoicesAndPerDeviceMetrics();
     void coreLoadsDefaultOff();
     void localIpv4CanBeToggled();
@@ -17,6 +28,23 @@ private Q_SLOTS:
     void legacyTemperatureChoiceMigrates();
     void hardwareDisplayNameOverrideIsSafeAndPersistent();
 };
+
+void MonitoringPreferencesTest::publicIpRequiresExplicitOptIn()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString file = dir.filePath("privacy.ini");
+    {
+        MonitoringPreferences prefs(file);
+        QVERIFY(!prefs.publicIpVisible()); // fresh install makes no request
+        prefs.setPublicIpVisible(true);
+        QVERIFY(prefs.publicIpVisible());
+    }
+    MonitoringPreferences loaded(file);
+    QVERIFY(loaded.publicIpVisible()); // intentional choice survives restart
+    loaded.setPublicIpVisible(false);
+    QVERIFY(!loaded.publicIpVisible());
+}
 
 void MonitoringPreferencesTest::physicalAndVirtualDefaults()
 {

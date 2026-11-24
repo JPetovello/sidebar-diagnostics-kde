@@ -10,11 +10,12 @@
 // same persisted metric visibility interface.
 class MonitoringPreferences final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(bool settingsError READ settingsError NOTIFY settingsErrorChanged)
     Q_PROPERTY(QStringList networkAdapters READ networkAdapters NOTIFY networkAdaptersChanged)
-    Q_PROPERTY(QStringList driveMounts READ driveMounts NOTIFY drivesChanged)
     Q_PROPERTY(bool publicIpVisible READ publicIpVisible WRITE setPublicIpVisible NOTIFY changed)
     Q_PROPERTY(int revision READ revision NOTIFY changed)
 public:
+    bool settingsError() const;
     explicit MonitoringPreferences(const QString &settingsPath = {}, QObject *parent = nullptr);
     QStringList networkAdapters() const { return m_adapters; }
     QStringList driveMounts() const { return m_driveMounts; }
@@ -48,10 +49,12 @@ public:
     void setDiscoveredAdapters(const QStringList &adapters, const QSet<QString> &physicalAdapters);
     void setDiscoveredDrives(const QStringList &mounts);
 Q_SIGNALS:
+    void settingsErrorChanged();
     void changed();
     void networkAdaptersChanged();
     void drivesChanged();
 private:
+    void syncSettings();
     static QString adapterKey(const QString &name);
     static QString driveKey(const QString &mount);
     static QString metricKey(const QString &id);

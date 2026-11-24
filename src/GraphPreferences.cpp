@@ -1,17 +1,13 @@
 #include "GraphPreferences.h"
 #include "GraphValues.h"
+#include "SettingsPaths.h"
 
-#include <QCoreApplication>
-#include <QDir>
 #include <cmath>
 
 namespace {
 QString defaultPath()
 {
-    QDir project(QCoreApplication::applicationDirPath());
-    project.cdUp(); // build/ -> project root
-    project.mkpath(QStringLiteral(".runtime/config"));
-    return project.filePath(QStringLiteral(".runtime/config/graphs.ini"));
+    return SettingsPaths::filePath(QStringLiteral("graphs.ini"));
 }
 QString colorKey(const QString &group)
 {
@@ -20,6 +16,15 @@ QString colorKey(const QString &group)
 QString visibleKey(const QString &group)
 {
     return QStringLiteral("sections/") + group + QStringLiteral("/visible");
+}
+QString modeKey(const QString &group)
+{
+    return QStringLiteral("sections/") + group + QStringLiteral("/visualization");
+}
+bool validMode(const QString &mode)
+{
+    return mode == QLatin1String("standard") || mode == QLatin1String("line")
+        || mode == QLatin1String("none");
 }
 }
 
@@ -40,6 +45,7 @@ GraphPreferences::GraphPreferences(const QString &settingsPath, QObject *parent)
 
 void GraphPreferences::notifyChanged()
 {
+    syncSettings();
     ++m_revision;
     Q_EMIT changed();
 }
@@ -129,13 +135,44 @@ void GraphPreferences::setSectionEnabled(const QString &group, bool enabled)
     notifyChanged();
 }
 
+QString GraphPreferences::visualizationModeFor(const QString &group) const
+{
+    if (!GraphValues::validGroup(group) || !sectionEnabled(group))
+        return QStringLiteral("none");
+    // Existing graph colour/history settings remain untouched. An explicit
+    // legacy section-hidden preference still hides its visualization.
+    const QString mode = m_settings.value(modeKey(group), QStringLiteral("standard")).toString();
+    return mode == QLatin1String("line") ? mode : QStringLiteral("standard");
+}
+
+void GraphPreferences::setVisualizationModeFor(const QString &group, const QString &mode)
+{
+    if (!GraphValues::validGroup(group) || !validMode(mode)
+        || visualizationModeFor(group) == mode) return;
+    m_settings.setValue(modeKey(group), mode);
+    m_settings.setValue(visibleKey(group), mode != QLatin1String("none"));
+    notifyChanged();
+}
+
 void GraphPreferences::restoreDefaults()
 {
-    m_settings.clear(); // Only graph.ini. Other app preferences remain untouched.
+    m_settings.clear(); // Only graphs.ini. Other app preferences remain untouched.
     m_color = QStringLiteral("#67B7F7");
     m_thickness = 1.5;
     m_grid = false;
     m_visible = true;
     m_history = 60;
     notifyChanged();
+}
+
+// QSettings::status reports the first error encountered in this session.
+bool GraphPreferences::settingsError() const
+{
+    return m_settings.status() != QSettings::NoError;
+}
+
+void GraphPreferences::syncSettings()
+{
+    m_settings.sync();
+    Q_EMIT settingsErrorChanged();
 }

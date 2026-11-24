@@ -1,3 +1,15 @@
+# Feature parity: current status and historical notes
+
+The historical prototype tables below refer to v0.0.3 through v0.0.11.
+They are retained as engineering history, **not** a v0.0.33 status report.
+
+For current v0.0.33: CPU, RAM, GPU, mounted-drive, network monitoring,
+per-device selection, graphs, appearance, Settings and Wayland docking are
+implemented and have undergone interactive checks on WReX. Alerts and full
+feature parity remain incomplete. See README.md and docs/architecture.md.
+
+---
+
 # Sidebar Diagnostics Windows → Linux feature-parity tracker
 
 Reference: https://github.com/ArcadeRenegade/SidebarDiagnostics

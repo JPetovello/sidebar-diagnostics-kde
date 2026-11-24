@@ -7,6 +7,7 @@
 // Application-local graph preferences, independent of dock geometry and KDE.
 class GraphPreferences final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(bool settingsError READ settingsError NOTIFY settingsErrorChanged)
     Q_PROPERTY(QString globalColor READ globalColor WRITE setGlobalColor NOTIFY changed)
     Q_PROPERTY(double lineThickness READ lineThickness WRITE setLineThickness NOTIFY changed)
     Q_PROPERTY(bool gridVisible READ gridVisible WRITE setGridVisible NOTIFY changed)
@@ -15,6 +16,7 @@ class GraphPreferences final : public QObject {
     Q_PROPERTY(int revision READ revision NOTIFY changed)
 
 public:
+    bool settingsError() const;
     explicit GraphPreferences(const QString &settingsPath = {}, QObject *parent = nullptr);
 
     QString globalColor() const { return m_color; }
@@ -35,13 +37,17 @@ public:
     Q_INVOKABLE void setSectionColor(const QString &group, const QString &color);
     Q_INVOKABLE void clearSectionColor(const QString &group);
     Q_INVOKABLE bool sectionEnabled(const QString &group) const;
+    Q_INVOKABLE QString visualizationModeFor(const QString &group) const;
+    Q_INVOKABLE void setVisualizationModeFor(const QString &group, const QString &mode);
     Q_INVOKABLE void setSectionEnabled(const QString &group, bool enabled);
     Q_INVOKABLE void restoreDefaults();
 
 Q_SIGNALS:
+    void settingsErrorChanged();
     void changed();
 
 private:
+    void syncSettings();
     void notifyChanged();
     QSettings m_settings;
     QString m_color = QStringLiteral("#67B7F7");

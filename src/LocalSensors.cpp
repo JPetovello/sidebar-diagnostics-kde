@@ -1,4 +1,5 @@
 #include "LocalSensors.h"
+#include "RateUnits.h"
 #include "GpuNaming.h"
 
 #include <QDir>
@@ -6,16 +7,13 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QNetworkInterface>
-#include <QProcess>
-#include <QStandardPaths>
-#include <QStorageInfo>
+#include <QCoreApplication>
 #include <QVariantMap>
 #include <QStringList>
 
-#include <sys/statvfs.h>
-#include <sys/stat.h>
-#include <sys/sysmacros.h>
 #include <algorithm>
+#include <cmath>
+#include <utility>
 
 namespace {
 QByteArray readOnly(const QString &path)
@@ -28,10 +26,9 @@ bool readNumber(const QString &path, double &number)
 {
     bool ok = false;
     const double parsed = QString::fromLatin1(readOnly(path)).trimmed().toDouble(&ok);
-    if (ok) {
-        number = parsed;
-    }
-    return ok;
+    if (!ok || !std::isfinite(parsed)) return false;
+    number = parsed;
+    return true;
 }
 
 QString fmt(double number, const QString &suffix, int digits = 1)
@@ -62,26 +59,24 @@ QString gpuNameFromSystem(const QString &devicePath)
     const QString product = QString::fromLatin1(readOnly(devicePath + "product_name")).trimmed();
     const QString vendor = QString::fromLatin1(readOnly(devicePath + "vendor")).trimmed();
     const QString device = QString::fromLatin1(readOnly(devicePath + "device")).trimmed();
-    QString pciName, subsystemName;
-    const QString lspci = QStandardPaths::findExecutable(QStringLiteral("lspci"));
-    const QString pciAddress = QFileInfo(QDir(devicePath).canonicalPath()).fileName();
-    if (!lspci.isEmpty() && !pciAddress.isEmpty()) {
-        QProcess query;
-        query.start(lspci, {QStringLiteral("-vmm"), QStringLiteral("-s"), pciAddress});
-        if (query.waitForFinished(350) && query.exitStatus() == QProcess::NormalExit
-            && query.exitCode() == 0) {
-            for (const QString &line : QString::fromUtf8(query.readAllStandardOutput()).split('\n')) {
-                if (line.startsWith(QLatin1String("Device:")))
-                    pciName = line.mid(7).trimmed();
-                else if (line.startsWith(QLatin1String("SDevice:")))
-                    subsystemName = line.mid(8).trimmed();
-            }
-        } else if (query.state() != QProcess::NotRunning) {
-            query.kill();
-            query.waitForFinished(100);
-        }
+    const QString subVendor = QString::fromLatin1(readOnly(devicePath + "subsystem_vendor")).trimmed();
+    const QString subDevice = QString::fromLatin1(readOnly(devicePath + "subsystem_device")).trimmed();
+    GpuNaming::PciNames names;
+    // Optional local distribution database. Avoid lspci and its synchronous
+    // child termination path altogether. Keep the existing naming precedence
+    // and persisted hardware-ID overrides. No bundled PCI database or network.
+    constexpr qint64 maxDatabaseBytes = 8 * 1024 * 1024;
+    for (const QString &path : {QStringLiteral("/usr/share/misc/pci.ids"),
+                                QStringLiteral("/usr/share/hwdata/pci.ids"),
+                                QStringLiteral("/usr/share/pci.ids")}) {
+        QFile database(path);
+        if (!database.open(QIODevice::ReadOnly)) continue;
+        const QByteArray bytes = database.read(maxDatabaseBytes + 1);
+        if (bytes.size() > maxDatabaseBytes || database.error() != QFileDevice::NoError) continue;
+        names = GpuNaming::pciNames(bytes, vendor, device, subVendor, subDevice);
+        if (!names.device.isEmpty() || !names.subsystem.isEmpty()) break;
     }
-    return GpuNaming::friendlyName(product, pciName, subsystemName, vendor, device);
+    return GpuNaming::friendlyName(product, names.device, names.subsystem, vendor, device);
 }
 
 // Current active amdgpu DPM level is marked by '*'. Do not take the maximum
@@ -147,6 +142,7 @@ QVariant LocalSensors::data(const QModelIndex &index, int role) const
     case SensorIdRole: return item.id;
     case DriveMountRole: return item.driveMount;
     case DriveLabelRole: return item.driveLabel;
+    case CurrentValueRole: return item.currentValue;
     default: return {};
     }
 }
@@ -157,11 +153,12 @@ QHash<int, QByteArray> LocalSensors::roleNames() const
             {DisplayRole, "display"}, {AvailableRole, "available"},
             {HistoryRole, "history"}, {HistoryTimeRole, "historyTimes"},
             {SensorIdRole, "sensorId"},
-            {DriveMountRole, "driveMount"}, {DriveLabelRole, "driveLabel"}};
+            {DriveMountRole, "driveMount"}, {DriveLabelRole, "driveLabel"},
+            {CurrentValueRole, "currentValue"}};
 }
 
 void LocalSensors::put(const QString &id, const QString &category, const QString &label,
-                       const QString &display, bool available, double raw,
+                       const QString &display, bool available, std::optional<double> raw,
                        const QString &driveMount, const QString &driveLabel)
 {
     if (!m_ids.contains(id)) {
@@ -176,13 +173,15 @@ void LocalSensors::put(const QString &id, const QString &category, const QString
         endInsertRows();
     }
     const int row = m_ids.value(id);
+    m_sampledIds.insert(id);
     Item &item = m_items[row];
     item.display = display;
     item.available = available;
+    item.currentValue = available && raw.has_value() ? QVariant(*raw) : QVariant{};
     if (!driveMount.isEmpty()) item.driveMount = driveMount;
     if (!driveLabel.isEmpty()) item.driveLabel = driveLabel;
-    if (available) {
-        item.history.append(raw);
+    if (available && raw.has_value()) {
+        item.history.append(*raw);
         item.historyTimes.append(m_clock.elapsed());
         // At most 15 minutes of 1 Hz history (plus one endpoint) per metric.
         // Cap by count as well so a misbehaving sensor cannot grow memory.
@@ -190,18 +189,108 @@ void LocalSensors::put(const QString &id, const QString &category, const QString
             item.history.removeFirst();
             item.historyTimes.removeFirst();
         }
+    } else {
+        // Text readings have no numeric graph data. Failure must not leave a
+        // chart apparently current when the underlying sensor has disappeared.
+        item.history.clear();
+        item.historyTimes.clear();
     }
     Q_EMIT dataChanged(index(row), index(row),
-                       {DisplayRole, AvailableRole, HistoryRole, HistoryTimeRole,
+                       {DisplayRole, AvailableRole, CurrentValueRole, HistoryRole, HistoryTimeRole,
                         DriveMountRole, DriveLabelRole});
 }
 
-void LocalSensors::sample()
+void LocalSensors::invalidateMissingReadings()
 {
-    const QByteArray procStat = readOnly("/proc/stat");
-    const auto cpu = ProcParsing::cpuTotals(procStat);
+    // Every row must be renewed by the current poll. Otherwise a transient
+    // parse/sysfs failure could leave yesterday's value labelled "available".
+    for (int row = 0; row < m_items.size(); ++row) {
+        Item &item = m_items[row];
+        if (m_sampledIds.contains(item.id)) continue;
+        if (!item.available && item.display == QLatin1String("Unavailable")
+            && item.history.isEmpty()) continue;
+        item.available = false;
+        item.display = QStringLiteral("Unavailable");
+        item.currentValue = {};
+        item.history.clear();
+        item.historyTimes.clear();
+        Q_EMIT dataChanged(index(row), index(row),
+                           {DisplayRole, AvailableRole, CurrentValueRole, HistoryRole, HistoryTimeRole});
+    }
+}
+
+void LocalSensors::resetGpuHistory()
+{
+    // A new selected GPU must not inherit another board's sparkline history.
+    for (int row = 0; row < m_items.size(); ++row) {
+        Item &item = m_items[row];
+        if (item.category != QLatin1String("GPU")) continue;
+        if (item.history.isEmpty() && item.historyTimes.isEmpty()) continue;
+        item.currentValue = {};
+        item.history.clear();
+        item.historyTimes.clear();
+        Q_EMIT dataChanged(index(row), index(row),
+                           {CurrentValueRole, HistoryRole, HistoryTimeRole});
+    }
+}
+
+void LocalSensors::removeSensorRow(int row)
+{
+    // Keep QAbstractItemModel and the ID-to-row index consistent. Only called
+    // for transient sensors after their device has disappeared.
+    const QString id = m_items.at(row).id;
+    beginRemoveRows({}, row, row);
+    m_items.removeAt(row);
+    m_ids.remove(id);
+    for (int i = row; i < m_items.size(); ++i)
+        m_ids[m_items.at(i).id] = i;
+    endRemoveRows();
+}
+
+void LocalSensors::pruneMissingNetworkSensors(const QStringList &activeAdapters)
+{
+    for (int row = m_items.size() - 1; row >= 0; --row) {
+        const QString id = m_items.at(row).id;
+        if (!id.startsWith(QLatin1String("network."))) continue;
+        // Interface names can themselves contain dots (e.g. VLAN links), so
+        // strip only the final metric suffix (.rx, .tx, .ipv4).
+        const int lastDot = id.lastIndexOf(QLatin1Char('.'));
+        if (lastDot <= 8) continue;
+        const QString adapter = id.mid(8, lastDot - 8);
+        if (!activeAdapters.contains(adapter)) removeSensorRow(row);
+    }
+    for (auto it = m_previousNetwork.begin(); it != m_previousNetwork.end(); ) {
+        if (!activeAdapters.contains(it.key())) it = m_previousNetwork.erase(it);
+        else ++it;
+    }
+}
+
+void LocalSensors::pruneMissingVolumeSensors(const QStringList &activeMounts)
+{
+    for (int row = m_items.size() - 1; row >= 0; --row) {
+        const auto &item = m_items.at(row);
+        if (item.id.startsWith(QLatin1String("disk.volume."))
+            && !activeMounts.contains(item.driveMount))
+            removeSensorRow(row);
+    }
+    for (auto it = m_previousVolumeIo.begin(); it != m_previousVolumeIo.end(); ) {
+        if (!activeMounts.contains(it.key())) {
+            m_previousVolumeIoTime.remove(it.key());
+            m_previousVolumeDevice.remove(it.key());
+            it = m_previousVolumeIo.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void LocalSensors::sampleCpuCounters(const QByteArray &procStat)
+{
+    const auto snapshot = ProcParsing::cpuSnapshot(procStat);
+    const auto &cpu = snapshot.aggregate;
     if (cpu.valid && m_previousCpu.valid && cpu.total > m_previousCpu.total
-        && cpu.idle >= m_previousCpu.idle) {
+        && cpu.idle >= m_previousCpu.idle
+        && cpu.idle - m_previousCpu.idle <= cpu.total - m_previousCpu.total) {
         const double all = static_cast<double>(cpu.total - m_previousCpu.total);
         const double idle = static_cast<double>(cpu.idle - m_previousCpu.idle);
         const double busy = qBound(0.0, 100.0 * (1.0 - idle / all), 100.0);
@@ -210,13 +299,14 @@ void LocalSensors::sample()
     m_previousCpu = cpu;
 
     // Per-logical-CPU utilization, opt-in in Monitoring to avoid 32 default rows.
-    const auto cores = ProcParsing::perCoreCpuTotals(procStat);
+    const auto &cores = snapshot.cores;
     QList<int> coreNumbers = cores.keys();
     std::sort(coreNumbers.begin(), coreNumbers.end());
     for (const int coreIndex : coreNumbers) {
-        const auto &current = cores[coreIndex];
+        const auto current = cores.value(coreIndex);
         const auto previous = m_previousCores.value(coreIndex);
-        if (!previous.valid || current.total <= previous.total || current.idle < previous.idle)
+        if (!previous.valid || current.total <= previous.total || current.idle < previous.idle
+            || current.idle - previous.idle > current.total - previous.total)
             continue;
         const double elapsed = static_cast<double>(current.total - previous.total);
         const double idle = static_cast<double>(current.idle - previous.idle);
@@ -225,7 +315,41 @@ void LocalSensors::sample()
             QStringLiteral("Logical CPU %1").arg(coreIndex), fmt(busy, "%"), true, busy);
     }
     m_previousCores = cores;
+}
 
+void LocalSensors::sampleMemory(const QByteArray &meminfo)
+{
+    const auto mem = ProcParsing::memory(meminfo);
+    if (mem.valid) {
+        const double used = static_cast<double>(mem.totalKiB - mem.availableKiB);
+        const double percent = 100.0 * used / static_cast<double>(mem.totalKiB);
+        put("memory.load", "RAM", "Memory used",
+            QStringLiteral("%1 GiB / %2 GiB (%3%)")
+                .arg(used / (1024.0 * 1024.0), 0, 'f', 1)
+                .arg(mem.totalKiB / (1024.0 * 1024.0), 0, 'f', 1)
+                .arg(percent, 0, 'f', 1), true, percent);
+        const double availableGiB = mem.availableKiB / (1024.0 * 1024.0);
+        put("memory.available", "RAM", "Available memory",
+            fmt(availableGiB, " GiB"), true, availableGiB);
+        if (mem.hasCache) {
+            const double cacheGiB = mem.cachedKiB / (1024.0 * 1024.0);
+            put("memory.cached", "RAM", "Page cache", fmt(cacheGiB, " GiB"), true, cacheGiB);
+        }
+        if (mem.hasSwap && mem.swapTotalKiB > 0) {
+            const double swapTotalGiB = mem.swapTotalKiB / (1024.0 * 1024.0);
+            const double swapUsedGiB = (mem.swapTotalKiB - mem.swapFreeKiB) / (1024.0 * 1024.0);
+            put("memory.swap", "RAM", "Swap used",
+                QStringLiteral("%1 / %2 GiB")
+                    .arg(swapUsedGiB, 0, 'f', 1).arg(swapTotalGiB, 0, 'f', 1),
+                true, swapUsedGiB);
+        }
+    }
+}
+
+void LocalSensors::sample()
+{
+    m_sampledIds.clear();
+    sampleCpuCounters(readOnly("/proc/stat"));
     double kilohertz = 0.0;
     if (readNumber(QStringLiteral("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"), kilohertz)) {
         put("cpu.clock", "CPU", "Clock speed", fmt(kilohertz / 1000.0, " MHz", 0), true,
@@ -239,40 +363,13 @@ void LocalSensors::sample()
         }
     }
 
-    const auto mem = ProcParsing::memory(readOnly("/proc/meminfo"));
-    if (mem.valid) {
-        const double used = static_cast<double>(mem.totalKiB - mem.availableKiB);
-        const double percent = 100.0 * used / static_cast<double>(mem.totalKiB);
-        put("memory.load", "RAM", "Memory used",
-            QStringLiteral("%1 GiB / %2 GiB (%3%)")
-                .arg(used / (1024.0 * 1024.0), 0, 'f', 1)
-                .arg(mem.totalKiB / (1024.0 * 1024.0), 0, 'f', 1)
-                .arg(percent, 0, 'f', 1), true, percent);
-        const double availableGiB = mem.availableKiB / (1024.0 * 1024.0);
-        put("memory.available", "RAM", "Available memory",
-            fmt(availableGiB, " GiB"), true, availableGiB);
-    }
-
-    struct statvfs volume = {};
-    if (::statvfs("/", &volume) == 0 && volume.f_blocks > 0) {
-        const double capacity = static_cast<double>(volume.f_blocks);
-        const double available = static_cast<double>(volume.f_bavail);
-        const double usedPercent = qBound(0.0, (1.0 - available / capacity) * 100.0, 100.0);
-        put("disk.root", "Disk", "Root filesystem used", fmt(usedPercent, "%"),
-            true, usedPercent, "/", "Root filesystem (/)");
-        const double blocksToGiB = static_cast<double>(volume.f_frsize) / 1073741824.0;
-        const double usedGiB = (capacity - static_cast<double>(volume.f_bfree)) * blocksToGiB;
-        const double availableGiB = available * blocksToGiB;
-        put("disk.used", "Disk", "Used space", fmt(usedGiB, " GiB"), true, usedGiB, "/", "Root filesystem (/)");
-        put("disk.available", "Disk", "Available space", fmt(availableGiB, " GiB"), true, availableGiB, "/", "Root filesystem (/)");
-    }
+    sampleMemory(readOnly("/proc/meminfo"));
 
     sampleGpu();
     sampleCpuTemperature();
 
     const qint64 now = m_clock.elapsed();
-    sampleRootIo(now);
-    sampleVolumes(now);
+    sampleDrives(now);
     const auto adapters = ProcParsing::network(readOnly("/proc/net/dev"));
     QStringList names;
     QSet<QString> physical;
@@ -288,55 +385,137 @@ void LocalSensors::sample()
         m_physicalNetworkAdapters = physical;
         Q_EMIT networkAdaptersChanged();
     }
+    QHash<QString, QString> ipv4;
+    QHash<QString, int> interfaceIds;
+    for (const auto &iface : QNetworkInterface::allInterfaces()) {
+        if (!names.contains(iface.name())) continue;
+        interfaceIds.insert(iface.name(), iface.index());
+        for (const auto &entry : iface.addressEntries()) {
+            if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol && !entry.ip().isNull()) {
+                ipv4.insert(iface.name(), entry.ip().toString());
+                break;
+            }
+        }
+    }
+    sampleNetwork(adapters, ipv4, interfaceIds, now);
+    invalidateMissingReadings();
+}
+
+void LocalSensors::sampleNetwork(const QList<ProcParsing::NetworkCounters> &adapters,
+                                 const QHash<QString, QString> &ipv4,
+                                 const QHash<QString, int> &interfaceIds, qint64 now)
+{
+    QStringList names;
     for (const auto &adapter : adapters) {
+        names.append(adapter.interfaceName);
         const QString &name = adapter.interfaceName;
         const QString category = QStringLiteral("Network · ") + name;
+        // Reused names with a different kernel interface index warm up again.
+        // The unavailable rate writes below clear their previous history.
         if (m_previousNetwork.contains(name) && m_previousNetTime >= 0
-            && now > m_previousNetTime) {
+            && now > m_previousNetTime && interfaceIds.value(name) > 0
+            && m_previousInterfaceIds.value(name) == interfaceIds.value(name)) {
             const auto prior = m_previousNetwork.value(name);
             if (adapter.rxBytes >= prior.rxBytes && adapter.txBytes >= prior.txBytes) {
                 const double elapsedSeconds = (now - m_previousNetTime) / 1000.0;
                 const double rx = (adapter.rxBytes - prior.rxBytes) / 1024.0 / elapsedSeconds;
                 const double tx = (adapter.txBytes - prior.txBytes) / 1024.0 / elapsedSeconds;
-                put("network." + name + ".rx", category, "Download", fmt(rx, " KiB/s"), true, rx);
-                put("network." + name + ".tx", category, "Upload", fmt(tx, " KiB/s"), true, tx);
+                put("network." + name + ".rx", category, "Download", RateUnits::formatKiBPerSecond(rx), true, rx);
+                put("network." + name + ".tx", category, "Upload", RateUnits::formatKiBPerSecond(tx), true, tx);
+            } else {
+                // Interface counters reset, or a transient parse error left an
+                // invalid baseline. Never display the old measured rate.
+                put("network." + name + ".rx", category, "Download", "Sampling…", false);
+                put("network." + name + ".tx", category, "Upload", "Sampling…", false);
             }
         } else {
             put("network." + name + ".rx", category, "Download", "Sampling…", false);
             put("network." + name + ".tx", category, "Upload", "Sampling…", false);
         }
-        const auto iface = QNetworkInterface::interfaceFromName(name);
-        for (const auto &entry : iface.addressEntries()) {
-            if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol && !entry.ip().isNull()) {
-                put("network." + name + ".ipv4", category, "Local IPv4", entry.ip().toString(), true);
-                break;
-            }
-        }
+        const QString address = ipv4.value(name);
+        if (!address.isEmpty())
+            put("network." + name + ".ipv4", category, "Local IPv4", address, true);
         m_previousNetwork.insert(name, adapter);
     }
     m_previousNetTime = now;
+    m_previousInterfaceIds = interfaceIds;
+    // No stale histories/cache entries for unplugged or renamed interfaces.
+    pruneMissingNetworkSensors(names);
 }
 
-void LocalSensors::sampleGpu()
+void LocalSensors::sampleGpu(const QString &drmRoot)
 {
-    const QStringList entries = QDir("/sys/class/drm").entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot);
+    const QStringList entries = QDir(drmRoot).entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot);
     static const QRegularExpression cardName("^card[0-9]+$");
+    // Preserve the current hardware identity through transient failures. A
+    // live selected device is not replaced merely because another GPU has a
+    // readable utilization counter this tick. Re-evaluate on removal or a
+    // confirmed identity change, not on sensor availability alone.
+    QString selected;
+    double selectedBusy = 0.0;
+    bool haveBusy = false;
+    const QString previousPath = m_gpuIdentity.section(QLatin1Char('|'), 0, 0);
+    QStringList candidates;
     for (const QString &card : entries) {
-        if (!cardName.match(card).hasMatch()) {
-            continue;
+        if (cardName.match(card).hasMatch())
+            candidates.append(QDir(drmRoot).filePath(card + "/device") + QLatin1Char('/'));
+    }
+    if (!previousPath.isEmpty() && candidates.contains(previousPath) && QDir(previousPath).exists()) {
+        const QString observedId = gpuHardwareIdFromSystem(previousPath);
+        // A temporary failed identity read is not evidence of replacement.
+        if (observedId.isEmpty() || observedId == m_gpuHardwareId)
+            selected = previousPath;
+    }
+    if (selected.isEmpty()) {
+        for (const QString &path : candidates) {
+            if (readNumber(path + "gpu_busy_percent", selectedBusy)) {
+                selected = path;
+                break;
+            }
         }
-        const QString devicePath = QStringLiteral("/sys/class/drm/") + card + "/device/";
-        double busy = 0.0;
-        if (!readNumber(devicePath + "gpu_busy_percent", busy)) {
-            continue; // A non-AMD or unsupported GPU is not an error.
+    }
+    if (selected.isEmpty()) {
+        for (const QString &path : candidates) {
+            double value = 0.0, total = 0.0;
+            bool supported = readNumber(path + "mem_info_vram_used", value)
+                && readNumber(path + "mem_info_vram_total", total) && total > 0;
+            supported = supported || activeDpmClock(path + "pp_dpm_sclk", value)
+                || activeDpmClock(path + "pp_dpm_mclk", value);
+            const QString root = path + "hwmon/";
+            for (const QString &h : QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                const QString base = root + h + "/";
+                if (readNumber(base + "temp1_input", value)
+                    || (readNumber(base + "freq1_input", value) && value >= 1e6 && value <= 1e10)
+                    || (readNumber(base + "fan1_input", value) && value >= 0 && value < 50000)
+                    || (readNumber(base + "in0_input", value) && value > 0 && value < 10000)
+                    || (readNumber(base + "power1_average", value) && value >= 0 && value < 2000000000)) {
+                    supported = true;
+                    break;
+                }
+            }
+            if (supported) { selected = path; break; }
         }
-        if (m_gpuModelName.isEmpty()) {
+    }
+    if (!selected.isEmpty())
+        haveBusy = readNumber(selected + "gpu_busy_percent", selectedBusy);
+    if (!selected.isEmpty()) {
+        const QString &devicePath = selected;
+        double busy = selectedBusy;
+        QString hardwareId = gpuHardwareIdFromSystem(devicePath);
+        if (devicePath == previousPath && hardwareId.isEmpty())
+            hardwareId = m_gpuHardwareId;
+        const QString identity = devicePath + QLatin1Char('|') + hardwareId;
+        if (m_gpuIdentity != identity) {
+            resetGpuHistory();
+            m_gpuIdentity = identity;
             m_gpuModelName = gpuNameFromSystem(devicePath);
-            m_gpuHardwareId = gpuHardwareIdFromSystem(devicePath);
+            m_gpuHardwareId = hardwareId;
             Q_EMIT hardwareNamesChanged();
         }
-        busy = qBound(0.0, busy, 100.0);
-        put("gpu.load", "GPU", "GPU utilization", fmt(busy, "%"), true, busy);
+        if (haveBusy) {
+            busy = qBound(0.0, busy, 100.0);
+            put("gpu.load", "GPU", "GPU utilization", fmt(busy, "%"), true, busy);
+        }
 
         double used = 0.0;
         double total = 0.0;
@@ -398,7 +577,19 @@ void LocalSensors::sampleGpu()
                 break;
             }
         }
-        return; // Initial prototype: the first readable DRM GPU.
+        return; // One GPU at a time; never combine readings from different cards.
+    }
+    // A transient failed utilization read must not cause GPU identity churn.
+    // Drop the hardware name if the previous card vanished or was replaced.
+    const QString observedId = previousPath.isEmpty() ? QString{} : gpuHardwareIdFromSystem(previousPath);
+    if (!m_gpuIdentity.isEmpty()
+        && (!QDir(previousPath).exists()
+            || (!observedId.isEmpty() && observedId != m_gpuHardwareId))) {
+        m_gpuIdentity.clear();
+        m_gpuModelName.clear();
+        m_gpuHardwareId.clear();
+        resetGpuHistory();
+        Q_EMIT hardwareNamesChanged();
     }
 }
 
@@ -407,6 +598,26 @@ void LocalSensors::sampleCpuTemperature()
     const QString root = "/sys/class/hwmon/";
     const QStringList dirs = QDir(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
     bool foundTemperature = false, foundVoltage = false, foundFan = false;
+    const qint64 now = m_clock.elapsed();
+    if (now < m_nextCpuFanSearch && !m_cpuFanPath.isEmpty()) {
+        double rpm = 0.0;
+        const QString labelPath = m_cpuFanPath.chopped(5) + QStringLiteral("label");
+        const QString label = QString::fromLatin1(readOnly(labelPath)).trimmed();
+        const bool cpuLabel = label.contains(QLatin1String("CPU"), Qt::CaseInsensitive)
+            || label.contains(QLatin1String("processor"), Qt::CaseInsensitive);
+        if (cpuLabel && readNumber(m_cpuFanPath, rpm) && rpm >= 0 && rpm < 50000) {
+            put("cpu.fan", "CPU", "CPU fan", fmt(rpm, " RPM", 0), true, rpm);
+            foundFan = true;
+        } else {
+            m_cpuFanPath.clear();
+            m_nextCpuFanSearch = now;
+        }
+    }
+    const bool searchFan = !foundFan && now >= m_nextCpuFanSearch;
+    if (searchFan) {
+        m_cpuFanPath.clear();
+        m_nextCpuFanSearch = now + 10000;
+    }
     for (const QString &dir : dirs) {
         const QString base = root + dir + "/";
         const QString name = QString::fromLatin1(readOnly(base + "name")).trimmed();
@@ -429,7 +640,7 @@ void LocalSensors::sampleCpuTemperature()
             }
         }
         // Only associate a motherboard fan with CPU when a label says so.
-        if (!foundFan) {
+        if (searchFan && !foundFan) {
             for (int i = 1; i <= 16; ++i) {
                 const QString prefix = QStringLiteral("fan%1_").arg(i);
                 const QString label = QString::fromLatin1(readOnly(base + prefix + "label")).trimmed();
@@ -439,6 +650,7 @@ void LocalSensors::sampleCpuTemperature()
                 double rpm = 0.0;
                 if (readNumber(base + prefix + "input", rpm) && rpm >= 0 && rpm < 50000) {
                     put("cpu.fan", "CPU", "CPU fan", fmt(rpm, " RPM", 0), true, rpm);
+                    m_cpuFanPath = base + prefix + "input";
                     foundFan = true;
                     break;
                 }
@@ -447,121 +659,214 @@ void LocalSensors::sampleCpuTemperature()
     }
 }
 
-void LocalSensors::sampleRootIo(qint64 now)
+void LocalSensors::resetDriveBaseline(const QString &mount)
 {
-    struct stat root = {};
-    if (::stat("/", &root) != 0) return;
-    const QString blockId = QStringLiteral("%1:%2").arg(major(root.st_dev)).arg(minor(root.st_dev));
-    const auto reading = ProcParsing::diskCounters(readOnly(QStringLiteral("/sys/dev/block/")
-                                                              + blockId + QStringLiteral("/stat")));
-    if (!reading.valid) return; // e.g. btrfs virtual device without block I/O mapping
-    if (m_previousRootIo.valid && blockId == m_previousRootDevice
-        && now > m_previousRootIoTime
-        && reading.readSectors >= m_previousRootIo.readSectors
-        && reading.writeSectors >= m_previousRootIo.writeSectors) {
-        const double seconds = (now - m_previousRootIoTime) / 1000.0;
-        // Linux block sector accounting uses 512-byte sectors.
-        const double readKiBps = (reading.readSectors - m_previousRootIo.readSectors) * 0.5 / seconds;
-        const double writeKiBps = (reading.writeSectors - m_previousRootIo.writeSectors) * 0.5 / seconds;
-        put("disk.read", "Disk", "Read rate", fmt(readKiBps, " KiB/s"), true, readKiBps, "/", "Root filesystem (/)");
-        put("disk.write", "Disk", "Write rate", fmt(writeKiBps, " KiB/s"), true, writeKiBps, "/", "Root filesystem (/)");
+    m_previousVolumeIo.remove(mount);
+    m_previousVolumeIoTime.remove(mount);
+    m_previousVolumeDevice.remove(mount);
+    // Remounts at the same path must not inherit another filesystem's history.
+    for (int row = 0; row < m_items.size(); ++row) {
+        Item &item = m_items[row];
+        if (item.driveMount != mount) continue;
+        item.available = false;
+        item.display = QStringLiteral("Unavailable");
+        item.currentValue = {};
+        item.history.clear();
+        item.historyTimes.clear();
+        Q_EMIT dataChanged(index(row), index(row),
+                           {DisplayRole, AvailableRole, CurrentValueRole, HistoryRole, HistoryTimeRole});
     }
-    m_previousRootIo = reading;
-    m_previousRootIoTime = now;
-    m_previousRootDevice = blockId;
 }
 
-
-void LocalSensors::sampleVolumes(qint64 now)
+void LocalSensors::invalidateDriveCapacity(const QString &mount, const QString &mountId)
 {
+    for (auto &r : m_driveReadings) {
+        if (r.mount != mount || r.mountId != mountId) continue;
+        r.capacityValid = false;
+        m_driveCapacityDirty.remove(mount);
+        m_driveLastSuccess.remove(mount);
+        break;
+    }
+}
+
+void LocalSensors::acceptDriveSnapshot(const QString &mount, const QString &mountId,
+                                       const QByteArray &reply)
+{
+    const auto live = DriveStorage::mountIds();
+    if (!live) { invalidateDriveCapacity(mount, mountId); return; }
+    applyDriveReply(mount, mountId, reply, *live);
+}
+
+void LocalSensors::applyDriveReply(const QString &mount, const QString &mountId,
+                                    const QByteArray &reply, const DriveStorage::MountIds &live)
+{
+    const auto next = DriveStorage::decode(reply);
+    if (!next || next->size() != 1 || live.value(mount) != mountId
+        || next->first().mount != mount || next->first().mountId != mountId) {
+        invalidateDriveCapacity(mount, mountId);
+        return;
+    }
+    for (auto &r : m_driveReadings) {
+        if (r.mount != mount || r.mountId != mountId) continue;
+        const auto &update = next->first();
+        if (r.block != update.block || r.filesystem != update.filesystem || !update.capacityValid) {
+            invalidateDriveCapacity(mount, mountId);
+            return;
+        }
+        r.name = update.name;
+        r.capacityValid = true;
+        r.usage = update.usage; r.used = update.used; r.available = update.available;
+        m_driveLastSuccess.insert(mount, m_clock.elapsed());
+        m_driveCapacityDirty.insert(mount);
+        break;
+    }
+}
+
+void LocalSensors::refreshDriveInventory(DriveStorage::Snapshot live)
+{
+    QHash<QString, qsizetype> indexByMount;
+    for (qsizetype i = 0; i < live.size(); ++i) indexByMount.insert(live.at(i).mount, i);
+    for (const auto &old : m_driveReadings) {
+        const auto i = indexByMount.value(old.mount, -1);
+        auto *match = i < 0 ? nullptr : &live[i];
+        if (!match || match->mountId != old.mountId || match->block != old.block || match->filesystem != old.filesystem) {
+            resetDriveBaseline(old.mount);
+            m_driveNextProbe.remove(old.mount);
+            m_driveLastSuccess.remove(old.mount);
+            m_driveCapacityDirty.remove(old.mount);
+        } else {
+            match->name = old.name;
+            match->capacityValid = old.capacityValid;
+            match->usage = old.usage; match->used = old.used; match->available = old.available;
+        }
+    }
+    m_driveReadings = std::move(live);
+}
+
+void LocalSensors::sampleDrives(qint64 now)
+{
+    // The inventory comes from kernel metadata alone, not from stat/statvfs.
+    // A held child cannot hide other mounts or prevent discovering new mounts.
+    if (auto live = DriveStorage::mountInventory()) refreshDriveInventory(std::move(*live));
+    std::erase_if(m_driveJobs, [](const DriveJob &job) { return !job.probe->busy(); });
+    // Old readings expire even when all global slots are occupied. Never
+    // pretend stale data is current just because no replacement can start.
+    for (auto &r : m_driveReadings) {
+        if (r.capacityValid && now - m_driveLastSuccess.value(r.mount, -DriveStorage::CapacityMaxAgeMs)
+            >= DriveStorage::CapacityMaxAgeMs) invalidateDriveCapacity(r.mount, r.mountId);
+    }
+    // Oldest due mount first; equal deadlines preserve inventory order. Do
+    // not queue unbounded requests, or retry a path with a still-held child.
+    while (m_driveJobs.size() < size_t(DriveStorage::MaxWorkers)) {
+        const DriveStorage::Reading *chosen = nullptr;
+        for (const auto &r : m_driveReadings) {
+            if (m_driveNextProbe.value(r.mount, 0) > now) continue;
+            if (std::any_of(m_driveJobs.begin(), m_driveJobs.end(), [&](const DriveJob &job) {
+                return job.mount == r.mount;
+            })) continue;
+            if (!chosen || m_driveNextProbe.value(r.mount, 0) < m_driveNextProbe.value(chosen->mount, 0))
+                chosen = &r;
+        }
+        if (!chosen) break;
+        const QString mount = chosen->mount, id = chosen->mountId;
+        auto probe = std::make_unique<DriveProbe>(QCoreApplication::applicationFilePath(),
+            QStringList{QString::fromLatin1(DriveStorage::ProbeArgument), mount, id});
+        connect(probe.get(), &DriveProbe::completed, this, [this, mount, id](const QByteArray &reply) {
+            acceptDriveSnapshot(mount, id, reply);
+        });
+        connect(probe.get(), &DriveProbe::failed, this, [this, mount, id] {
+            invalidateDriveCapacity(mount, id);
+        });
+        if (!probe->start()) {
+            m_driveNextProbe.insert(mount, now + 1000);
+            break; // no shared slot; retry on next tick without starving other paths
+        }
+        m_driveNextProbe.insert(mount, now + DriveStorage::ScanIntervalMs);
+        m_driveJobs.push_back({mount, std::move(probe)});
+    }
+
     QVariantList volumes;
     QStringList mounts;
-    static const QSet<QString> virtualTypes = {
-        QStringLiteral("proc"), QStringLiteral("sysfs"), QStringLiteral("devtmpfs"),
-        QStringLiteral("tmpfs"), QStringLiteral("devpts"), QStringLiteral("cgroup"),
-        QStringLiteral("cgroup2"), QStringLiteral("overlay"), QStringLiteral("squashfs"),
-        QStringLiteral("mqueue"), QStringLiteral("securityfs"), QStringLiteral("debugfs"),
-        QStringLiteral("tracefs"), QStringLiteral("configfs"), QStringLiteral("fusectl"),
-        QStringLiteral("ramfs"), QStringLiteral("autofs")
-    };
-    for (const QStorageInfo &storage : QStorageInfo::mountedVolumes()) {
-        if (!storage.isValid() || !storage.isReady() || storage.bytesTotal() <= 0)
-            continue;
-        const QString mount = QDir::cleanPath(storage.rootPath());
-        if (!mount.startsWith(QLatin1Char('/')) || mounts.contains(mount)
-            || virtualTypes.contains(QString::fromLatin1(storage.fileSystemType()).toLower()))
-            continue;
-        const QString device = QString::fromUtf8(storage.device());
-        QString display = storage.displayName().trimmed();
-        if (mount == QLatin1String("/")) display = QStringLiteral("Root filesystem");
-        if (display.isEmpty() || display == mount) display = device.isEmpty() ? mount : device;
-        const QString fullName = display == mount ? mount
-            : QStringLiteral("%1 (%2)").arg(display, mount);
-        QVariantMap info;
-        info.insert(QStringLiteral("mount"), mount);
-        info.insert(QStringLiteral("name"), fullName);
-        info.insert(QStringLiteral("device"), device);
-        info.insert(QStringLiteral("filesystem"), QString::fromLatin1(storage.fileSystemType()));
-        volumes.append(info);
-        mounts.append(mount);
-
-        if (mount == QLatin1String("/")) continue; // Keep root's original IDs and metrics.
-        const QByteArray encoded = mount.toUtf8().toBase64(QByteArray::Base64UrlEncoding
-                                                            | QByteArray::OmitTrailingEquals);
-        const QString prefix = QStringLiteral("disk.volume.") + QString::fromLatin1(encoded)
-                               + QLatin1Char('.');
-        const double total = static_cast<double>(storage.bytesTotal());
-        const double available = static_cast<double>(storage.bytesAvailable());
-        const double usedGiB = (total - static_cast<double>(storage.bytesFree())) / 1073741824.0;
-        const double freeGiB = available / 1073741824.0;
-        const double percent = qBound(0.0, (total - available) * 100.0 / total, 100.0);
-        put(prefix + "usage", "Disk", "Usage", fmt(percent, "%"), true, percent, mount, fullName);
-        put(prefix + "used", "Disk", "Used space", fmt(usedGiB, " GiB"), true, usedGiB, mount, fullName);
-        put(prefix + "available", "Disk", "Available space", fmt(freeGiB, " GiB"), true, freeGiB, mount, fullName);
-
-        // Only expose I/O when Linux provides counters for this mount's own
-        // block device. Network shares and virtual filesystems may have none.
-        struct stat infoStat = {};
-        if (::stat(mount.toLocal8Bit().constData(), &infoStat) != 0) continue;
-        const QString dev = QStringLiteral("%1:%2").arg(major(infoStat.st_dev)).arg(minor(infoStat.st_dev));
-        const auto current = ProcParsing::diskCounters(readOnly(QStringLiteral("/sys/dev/block/")
-                                                + dev + QStringLiteral("/stat")));
-        if (!current.valid) continue;
-        const auto previous = m_previousVolumeIo.value(mount);
-        const qint64 prevTime = m_previousVolumeIoTime.value(mount, -1);
-        if (previous.valid && m_previousVolumeDevice.value(mount) == dev && now > prevTime
-            && current.readSectors >= previous.readSectors
-            && current.writeSectors >= previous.writeSectors) {
-            const double seconds = (now - prevTime) / 1000.0;
-            const double readRate = (current.readSectors - previous.readSectors) * 0.5 / seconds;
-            const double writeRate = (current.writeSectors - previous.writeSectors) * 0.5 / seconds;
-            put(prefix + "read", "Disk", "Read rate", fmt(readRate, " KiB/s"), true, readRate, mount, fullName);
-            put(prefix + "write", "Disk", "Write rate", fmt(writeRate, " KiB/s"), true, writeRate, mount, fullName);
+    for (const auto &reading : m_driveReadings) {
+        const auto &mount = reading.mount;
+        const bool root = mount == QLatin1String("/");
+        const QString fullName = reading.name;
+        if (reading.listed) {
+            volumes.append(QVariantMap{{"mount", mount}, {"name", fullName},
+                                       {"device", reading.device}, {"filesystem", reading.filesystem}});
+            mounts.append(mount);
         }
-        m_previousVolumeIo.insert(mount, current);
-        m_previousVolumeIoTime.insert(mount, now);
-        m_previousVolumeDevice.insert(mount, dev);
+        const QString prefix = root ? QStringLiteral("disk.") :
+            QStringLiteral("disk.volume.") + QString::fromLatin1(mount.toUtf8().toBase64(
+                QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals)) + QLatin1Char('.');
+        const QString usageId = prefix + (root ? QStringLiteral("root") : QStringLiteral("usage"));
+        if (reading.capacityValid && m_driveCapacityDirty.contains(mount)) {
+            put(usageId, "Disk", root ? "Root filesystem used" : "Usage",
+                fmt(reading.usage, "%"), true, reading.usage, mount, fullName);
+            put(prefix + "used", "Disk", "Used space", fmt(reading.used, " GiB"), true, reading.used, mount, fullName);
+            put(prefix + "available", "Disk", "Available space", fmt(reading.available, " GiB"), true, reading.available, mount, fullName);
+        } else if (reading.capacityValid) {
+            // The latest capacity is still valid, but do not fabricate 1 Hz
+            // history samples between real filesystem scans.
+            m_sampledIds.insert(usageId);
+            m_sampledIds.insert(prefix + "used");
+            m_sampledIds.insert(prefix + "available");
+        } else {
+            // A newly discovered but stalled volume remains selectable and
+            // visibly unavailable, even before its first successful capacity read.
+            const auto unavailable = [&](const QString &id, const QString &label) {
+                if (!m_ids.contains(id) || m_items.at(m_ids.value(id)).available
+                    || m_items.at(m_ids.value(id)).driveLabel != fullName)
+                    put(id, "Disk", label, "Unavailable", false, std::nullopt, mount, fullName);
+            };
+            unavailable(usageId, root ? QStringLiteral("Root filesystem used") : QStringLiteral("Usage"));
+            unavailable(prefix + "used", QStringLiteral("Used space"));
+            unavailable(prefix + "available", QStringLiteral("Available space"));
+        }
+
+        // Keep the original one-second throughput and 512-byte sector units.
+        // Only read kernel block counters, not the mounted filesystem itself.
+        const auto &dev = reading.block;
+        const auto current = dev.isEmpty() ? ProcParsing::DiskCounters{} :
+            ProcParsing::diskCounters(readOnly(QStringLiteral("/sys/dev/block/") + dev + "/stat"));
+        sampleVolumeIo(mount, prefix, fullName, dev, current, now);
     }
-    // Report drives in a deterministic order, root first. A drive removed at
-    // runtime vanishes from the selectable inventory and from the sidebar.
-    QList<QVariantMap> ordered;
-    ordered.reserve(volumes.size());
-    for (const QVariant &volume : volumes) ordered.append(volume.toMap());
-    std::sort(ordered.begin(), ordered.end(), [](const QVariantMap &a, const QVariantMap &b) {
-        const QString ap = a.value(QStringLiteral("mount")).toString();
-        const QString bp = b.value(QStringLiteral("mount")).toString();
-        if (ap == QLatin1String("/")) return true;
-        if (bp == QLatin1String("/")) return false;
-        return QString::compare(ap, bp, Qt::CaseInsensitive) < 0;
-    });
-    volumes.clear(); mounts.clear();
-    for (const QVariantMap &vol : ordered) {
-        volumes.append(vol);
-        mounts.append(vol.value(QStringLiteral("mount")).toString());
-    }
+    m_driveCapacityDirty.clear();
     if (volumes != m_driveVolumes) {
         m_driveVolumes = volumes;
         m_driveMounts = mounts;
         Q_EMIT drivesChanged();
     }
+    // Root metrics use fixed IDs even when the filesystem is filtered out.
+    QStringList active = mounts;
+    if (std::any_of(m_driveReadings.cbegin(), m_driveReadings.cend(), [](const auto &r) {
+        return r.mount == QLatin1String("/");
+    }) && !active.contains(QStringLiteral("/"))) active.append(QStringLiteral("/"));
+    pruneMissingVolumeSensors(active);
+}
+
+void LocalSensors::sampleVolumeIo(const QString &mount, const QString &prefix,
+                                  const QString &fullName, const QString &dev,
+                                  const ProcParsing::DiskCounters &current, qint64 now)
+{
+    if (!current.valid) {
+        m_previousVolumeIo.remove(mount);
+        m_previousVolumeIoTime.remove(mount);
+        m_previousVolumeDevice.remove(mount);
+        return;
+    }
+    const auto previous = m_previousVolumeIo.value(mount);
+    const qint64 prevTime = m_previousVolumeIoTime.value(mount, -1);
+    if (previous.valid && m_previousVolumeDevice.value(mount) == dev && now > prevTime
+        && current.readSectors >= previous.readSectors
+        && current.writeSectors >= previous.writeSectors) {
+        const double seconds = (now - prevTime) / 1000.0;
+        const double readRate = (current.readSectors - previous.readSectors) * 0.5 / seconds;
+        const double writeRate = (current.writeSectors - previous.writeSectors) * 0.5 / seconds;
+        put(prefix + "read", "Disk", "Read rate", RateUnits::formatKiBPerSecond(readRate), true, readRate, mount, fullName);
+        put(prefix + "write", "Disk", "Write rate", RateUnits::formatKiBPerSecond(writeRate), true, writeRate, mount, fullName);
+    }
+    m_previousVolumeIo.insert(mount, current);
+    m_previousVolumeIoTime.insert(mount, now);
+    m_previousVolumeDevice.insert(mount, dev);
 }

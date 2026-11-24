@@ -45,7 +45,15 @@ inline QVariantList windowed(const QVariantList &values, const QVariantList &tim
     const qint64 latest = times.constLast().toLongLong();
     const qint64 cutoff = latest - qint64(seconds) * 1000;
     int first = values.size() - 1;
-    while (first > 0 && times.at(first - 1).toLongLong() >= cutoff) --first;
+    // A pause longer than 2.5 expected one-second ticks ends the previous
+    // trace. Do this before downsampling, so decimation never invents a gap.
+    constexpr qint64 maxGapMs = 2500;
+    while (first > 0) {
+        const qint64 previous = times.at(first - 1).toLongLong();
+        const qint64 current = times.at(first).toLongLong();
+        if (previous < cutoff || current <= previous || current - previous > maxGapMs) break;
+        --first;
+    }
     const int count = values.size() - first;
     QVariantList result;
     const int outputCount = std::min(count, maximumPoints);

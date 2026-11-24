@@ -2,9 +2,8 @@
 #include "DockGeometry.h"
 #include "AppearanceValues.h"
 #include "TypographyValues.h"
+#include "SettingsPaths.h"
 
-#include <QCoreApplication>
-#include <QDir>
 #include <QFont>
 #include <QFontDatabase>
 #include <QGuiApplication>
@@ -12,6 +11,7 @@
 #include <QQuickWindow>
 #include <QScreen>
 #include <QSettings>
+#include <QTimer>
 #include <QVariant>
 #include <QDebug>
 #include <QtGlobal>
@@ -24,10 +24,7 @@
 DockController::DockController(bool layerMode, QObject *parent)
     : QObject(parent), m_layerMode(layerMode)
 {
-    QDir project(QCoreApplication::applicationDirPath());
-    project.cdUp(); // build/ -> project root
-    project.mkpath(QStringLiteral(".runtime/config"));
-    m_settings = new QSettings(project.filePath(QStringLiteral(".runtime/config/sidebar-diagnostics.ini")),
+    m_settings = new QSettings(SettingsPaths::filePath(QStringLiteral("sidebar-diagnostics.ini")),
                                QSettings::IniFormat, this);
     // Persistent UI geometry is independent of docking and appearance. Qt/QML
     // limits the displayed size to the current screen and Appearance content.
@@ -40,7 +37,8 @@ DockController::DockController(bool layerMode, QObject *parent)
     m_bottomPanelClearance = DockGeometry::clampBottomPanelClearance(
         m_settings->value(QStringLiteral("dock/bottomPanelClearance"),
                           DockGeometry::defaultBottomPanelClearance).toInt());
-    m_reserveSpace = m_settings->value(QStringLiteral("dock/reserve"), false).toBool();
+    // Fresh installs reserve desktop space; an existing saved overlay choice wins.
+    m_reserveSpace = m_settings->value(QStringLiteral("dock/reserve"), true).toBool();
     const QString storedEdge = m_settings->value(QStringLiteral("dock/edge"), QStringLiteral("right")).toString();
     if (storedEdge == QStringLiteral("left") || storedEdge == QStringLiteral("right")) {
         m_edge = storedEdge;
@@ -74,8 +72,9 @@ DockController::DockController(bool layerMode, QObject *parent)
         QStringLiteral("appearance/textAlignment"), m_textAlignment).toString();
     if (TypographyValues::validAlignment(savedAlignment)) m_textAlignment = savedAlignment;
     updateScreens();
-    connect(qGuiApp, &QGuiApplication::screenAdded, this, [this](QScreen *) { updateScreens(); });
-    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this](QScreen *) { updateScreens(); });
+    connect(qGuiApp, &QGuiApplication::screenAdded, this, [this](QScreen *) { queueScreenUpdate(); });
+    connect(qGuiApp, &QGuiApplication::screenRemoved, this, [this](QScreen *) { queueScreenUpdate(); });
+    connect(qGuiApp, &QGuiApplication::primaryScreenChanged, this, [this](QScreen *) { queueScreenUpdate(); });
 }
 
 QString DockController::dockingState() const
@@ -88,7 +87,7 @@ QString DockController::dockingState() const
 void DockController::persist(const QString &key, const QVariant &value)
 {
     m_settings->setValue(key, value);
-    m_settings->sync();
+    syncSettings();
 }
 
 void DockController::saveSettingsWindowSize(int width, int height)
@@ -101,7 +100,7 @@ void DockController::saveSettingsWindowSize(int width, int height)
     m_settingsWindowHeight = height;
     m_settings->setValue(QStringLiteral("ui/settingsWindowWidth"), width);
     m_settings->setValue(QStringLiteral("ui/settingsWindowHeight"), height);
-    m_settings->sync();
+    syncSettings();
 }
 
 void DockController::setPanelWidth(int width)
@@ -227,16 +226,53 @@ void DockController::setEdge(const QString &edge)
 
 void DockController::setScreenIndex(int index)
 {
-    if (index < 0 || index >= QGuiApplication::screens().size()) return;
-    if (index == m_screenIndex && m_window) return;
+    const auto available = QGuiApplication::screens();
+    if (index < 0 || index >= available.size()) return;
+    QScreen *screen = available.at(index);
+    if (index == m_screenIndex && m_targetScreen == screen) return;
+    const bool changed = index != m_screenIndex;
     m_screenIndex = index;
+    m_targetScreen = screen;
+    m_screenInitialized = true;
+    applyScreen(screen);
     persist(QStringLiteral("dock/screen"), index);
-    QScreen *screen = QGuiApplication::screens().at(index);
-    if (m_window) m_window->setScreen(screen);
+    if (changed) Q_EMIT screenIndexChanged();
+}
+
+void DockController::applyScreen(QScreen *screen)
+{
+    if (!screen || !m_window) return;
+#ifdef SIDEBAR_HAS_LAYER_SHELL
+    if (m_layerMode && m_layer) {
+        // Always remap when the target output changes, even if Qt already
+        // moved the QWindow to a fallback after a screen was unplugged.
+        // The compositor may also have hidden the dismissed surface already;
+        // recreate and show it regardless of its current visibility.
+        m_window->hide();
+        m_window->destroy();
+        m_window->setScreen(screen);
+        m_layer->setScreen(screen);
+        updateLayerShell();
+        m_window->show();
+        return;
+    }
+#endif
+    m_window->setScreen(screen);
 #ifdef SIDEBAR_HAS_LAYER_SHELL
     if (m_layer) m_layer->setScreen(screen);
 #endif
-    Q_EMIT screenIndexChanged();
+}
+
+void DockController::queueScreenUpdate()
+{
+    // Reconcile after Qt completes the screen-list change and its default
+    // window reassignment. Coalesce bursts from a single hotplug operation.
+    if (m_screenUpdateQueued) return;
+    m_screenUpdateQueued = true;
+    QTimer::singleShot(0, this, [this]() {
+        m_screenUpdateQueued = false;
+        updateScreens();
+    });
 }
 
 void DockController::updateScreens()
@@ -248,25 +284,38 @@ void DockController::updateScreens()
         const QString name = s->name().isEmpty() ? QStringLiteral("Screen %1").arg(i + 1) : s->name();
         list << QStringLiteral("%1 (%2 × %3)").arg(name).arg(s->size().width()).arg(s->size().height());
     }
+    const int next = DockGeometry::screenIndexForUpdate(
+        int(available.size()), int(available.indexOf(m_targetScreen.data())),
+        int(available.indexOf(QGuiApplication::primaryScreen())), m_screenIndex, !m_screenInitialized);
+    const bool listChanged = list != m_screens;
     m_screens = list;
-    Q_EMIT screensChanged();
-    if (m_screenIndex < 0 || m_screenIndex >= available.size()) {
-        m_screenIndex = 0;
-        Q_EMIT screenIndexChanged();
-        if (!available.isEmpty() && m_window) {
-            m_window->setScreen(available.first());
-#ifdef SIDEBAR_HAS_LAYER_SHELL
-            if (m_layer) m_layer->setScreen(available.first());
-#endif
-        }
+    if (next < 0) {
+        m_targetScreen.clear();
+        // No output to attach to; retain the existing index until Qt reports one.
+        if (listChanged) Q_EMIT screensChanged();
+        return;
     }
+    QScreen *screen = available.at(next);
+    const bool targetChanged = m_targetScreen != screen;
+    const bool indexChanged = m_screenIndex != next;
+    const bool wasInitialized = m_screenInitialized;
+    m_screenIndex = next;
+    m_targetScreen = screen;
+    m_screenInitialized = true;
+    if (targetChanged) applyScreen(screen);
+    if (wasInitialized && (indexChanged || targetChanged))
+        persist(QStringLiteral("dock/screen"), next);
+    if (listChanged) Q_EMIT screensChanged();
+    if (indexChanged) Q_EMIT screenIndexChanged();
 }
 
 bool DockController::attachWindow(QQuickWindow *window)
 {
     if (!window || QGuiApplication::screens().isEmpty()) return false;
+    updateScreens();
+    if (!m_targetScreen) return false;
     m_window = window;
-    m_window->setScreen(QGuiApplication::screens().at(m_screenIndex));
+    m_window->setScreen(m_targetScreen.data());
     m_window->setWidth(m_panelWidth);
     if (!m_layerMode) return true;
 #ifdef SIDEBAR_HAS_LAYER_SHELL
@@ -278,7 +327,10 @@ bool DockController::attachWindow(QQuickWindow *window)
     m_layer->setLayer(LayerShellQt::Window::LayerTop);
     m_layer->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityOnDemand);
     m_layer->setActivateOnShow(false);
-    m_layer->setScreen(QGuiApplication::screens().at(m_screenIndex));
+    // A compositor dismissal (e.g. unplugging the selected output) is not
+    // an application quit. Keep the QWindow alive for queued screen recovery.
+    m_layer->setCloseOnDismissed(false);
+    m_layer->setScreen(m_targetScreen.data());
     updateLayerShell();
     return true;
 #else
@@ -305,4 +357,16 @@ void DockController::updateLayerShell()
     m_layer->setDesiredSize(QSize(m_panelWidth, 0));
     m_layer->setExclusiveZone(DockGeometry::exclusiveZone(m_reserveSpace, m_panelWidth));
 #endif
+}
+
+// QSettings::status reports the first error encountered in this session.
+bool DockController::settingsError() const
+{
+    return m_settings->status() != QSettings::NoError;
+}
+
+void DockController::syncSettings()
+{
+    m_settings->sync();
+    Q_EMIT settingsErrorChanged();
 }

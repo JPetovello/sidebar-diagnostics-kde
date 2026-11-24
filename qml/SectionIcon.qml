@@ -1,6 +1,6 @@
 import QtQuick
 
-// Section art is bundled in icons/{cpu,ram,gpu,disk,network}.svg/.png.
+// Section PNGs are bundled; matching SVG source drawings ship in the source archive.
 // The standard Settings window uses the raster artwork. Under KWin's
 // transparent layer-shell surface, WReX rendered the raster image as almost
 // solid white. Use basic Qt Quick geometry in that surface: no image texture,
@@ -16,14 +16,16 @@ Item {
     Accessible.role: Accessible.Graphic
     Accessible.name: iconName + " section icon"
 
-    Image {
+    Loader {
         anchors.fill: parent
-        visible: !icon.usePrimitiveStrokes
-        source: "qrc:/sidebar/icons/" + icon.iconName + ".png"
-        fillMode: Image.PreserveAspectFit
-        sourceSize: Qt.size(144, 144)
-        smooth: true
-        mipmap: true
+        active: !icon.usePrimitiveStrokes
+        sourceComponent: Image {
+            source: "qrc:/sidebar/icons/" + icon.iconName + ".png"
+            fillMode: Image.PreserveAspectFit
+            sourceSize: Qt.size(144, 144)
+            smooth: true
+            mipmap: true
+        }
     }
 
     // All glyph coordinates follow the existing bundled 24x24 SVG drawings.
@@ -38,6 +40,7 @@ Item {
         scale: Math.max(0.5, icon.pixelSize / 24)
         Loader {
             anchors.fill: parent
+            active: icon.usePrimitiveStrokes
             sourceComponent: icon.iconName === "cpu" ? cpuGlyph
                              : icon.iconName === "ram" ? ramGlyph
                              : icon.iconName === "gpu" ? gpuGlyph

@@ -19,8 +19,15 @@ public:
         TitleRole,
         HardwareNameRole,
         MetricsRole,
-        SummaryHistoryRole
+        SummaryHistoryRole,
+        SummaryLabelRole,
+        NetworkSeriesRole,
+        SummaryTimesRole,
+        SummaryUnitRole
     };
+
+    // Graph scale is independent of the human-readable label.
+    enum class SummaryUnit { None, Percent, Celsius, MBPerSecond };
 
     explicit GroupedSensorsModel(QAbstractItemModel *source,
                                  MonitoringPreferences *preferences,
@@ -41,6 +48,11 @@ private:
         QString hardwareName;
         QVariantList metrics;
         QVariantList summaryHistory;
+        QVariantList summaryTimes;
+        QString summaryLabel;
+        SummaryUnit summaryUnit = SummaryUnit::None;
+        QVariantList networkSeries; // Download and Upload, same selected adapter.
+        int summaryRank = 999;
         QStringList metricIds;
     };
 

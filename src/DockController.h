@@ -1,10 +1,12 @@
 #pragma once
 
 #include <QObject>
+#include <QPointer>
 #include <QStringList>
 #include <QVariant>
 
 class QQuickWindow;
+class QScreen;
 class QSettings;
 namespace LayerShellQt { class Window; }
 
@@ -12,6 +14,7 @@ namespace LayerShellQt { class Window; }
 // All persistent settings are stored alongside the project, never under ~/.config.
 class DockController final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(bool settingsError READ settingsError NOTIFY settingsErrorChanged)
     Q_PROPERTY(int panelWidth READ panelWidth WRITE setPanelWidth NOTIFY panelWidthChanged)
     Q_PROPERTY(int bottomPanelClearance READ bottomPanelClearance WRITE setBottomPanelClearance NOTIFY bottomPanelClearanceChanged)
     Q_PROPERTY(bool reserveSpace READ reserveSpace WRITE setReserveSpace NOTIFY reserveSpaceChanged)
@@ -32,6 +35,7 @@ class DockController final : public QObject {
     Q_PROPERTY(int settingsWindowWidth READ settingsWindowWidth CONSTANT)
     Q_PROPERTY(int settingsWindowHeight READ settingsWindowHeight CONSTANT)
 public:
+    bool settingsError() const;
     explicit DockController(bool layerMode, QObject *parent = nullptr);
 
     int panelWidth() const { return m_panelWidth; }
@@ -73,6 +77,7 @@ public:
     bool attachWindow(QQuickWindow *window);
 
 Q_SIGNALS:
+    void settingsErrorChanged();
     void panelWidthChanged();
     void bottomPanelClearanceChanged();
     void reserveSpaceChanged();
@@ -91,8 +96,11 @@ Q_SIGNALS:
     void textAlignmentChanged();
 
 private:
+    void syncSettings();
     void updateLayerShell();
     void updateScreens();
+    void queueScreenUpdate();
+    void applyScreen(QScreen *screen);
     void persist(const QString &key, const QVariant &value);
 
     bool m_layerMode;
@@ -113,6 +121,9 @@ private:
     QString m_alertTextColor = QStringLiteral("#ff4136");
     QString m_textAlignment = QStringLiteral("left");
     QStringList m_screens;
+    QPointer<QScreen> m_targetScreen;
+    bool m_screenInitialized = false;
+    bool m_screenUpdateQueued = false;
     QQuickWindow *m_window = nullptr;
     QSettings *m_settings = nullptr;
     LayerShellQt::Window *m_layer = nullptr;

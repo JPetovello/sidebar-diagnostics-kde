@@ -1,9 +1,16 @@
-# Licence review — owner decision still pending
+# Licensing — v0.1.0
 
-Upstream SidebarDiagnostics contains `LICENSE.md` with GNU General Public License **version 3** wording, and bundles the Windows-specific LibreHardwareMonitor project as a git submodule.
+The project owner has selected **GNU General Public License version 3
+or later** (SPDX `GPL-3.0-or-later`). See `LICENSE` and `NOTICE`.
 
-The prototype in this archive was freshly authored as an independent Linux implementation. It does **not** include or translate upstream C#/WPF source, icons, screenshots, the LibreHardwareMonitor submodule, or its binaries. Feature descriptions are factual reference information.
+Sidebar Diagnostics for KDE Plasma is a native Linux implementation
+inspired by ArcadeRenegade's Windows Sidebar Diagnostics:
+https://github.com/ArcadeRenegade/SidebarDiagnostics
 
-A public licence for this new project has **not yet been selected by the project owner**. The recommended open-source approach is GPL-3.0-only or GPL-3.0-or-later after reviewing actual licence compatibility of any incorporated dependencies and source. Do not publish or redistribute this candidate as a finalized open-source release before settling the licence and including an appropriate LICENSE and notices.
+The original project uses GPLv3. The native Qt/C++ implementation
+was independently authored and does not bundle the Windows application
+or its LibreHardwareMonitor submodule. Project credit is an attribution,
+not an endorsement.
 
-The intended attribution in public documentation is: "Inspired by Sidebar Diagnostics by ArcadeRenegade, https://github.com/ArcadeRenegade/SidebarDiagnostics". This is not an endorsement claim.
+The release candidate is not yet approved for publication. Verify the
+installed Debian package and source-archive contents before publishing.

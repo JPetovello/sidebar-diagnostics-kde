@@ -23,6 +23,11 @@ struct DiskCounters {
 struct Memory {
     quint64 totalKiB = 0;
     quint64 availableKiB = 0;
+    quint64 cachedKiB = 0;
+    quint64 swapTotalKiB = 0;
+    quint64 swapFreeKiB = 0;
+    bool hasCache = false;
+    bool hasSwap = false;
     bool valid = false;
 };
 
@@ -32,6 +37,11 @@ struct NetworkCounters {
     quint64 txBytes = 0;
 };
 
+struct CpuSnapshot {
+    CpuTotals aggregate;
+    QHash<int, CpuTotals> cores;
+};
+CpuSnapshot cpuSnapshot(const QByteArray &procStat);
 CpuTotals cpuTotals(const QByteArray &procStat);
 QHash<int, CpuTotals> perCoreCpuTotals(const QByteArray &procStat);
 DiskCounters diskCounters(const QByteArray &sysfsStat);

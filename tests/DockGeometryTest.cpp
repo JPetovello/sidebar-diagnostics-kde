@@ -29,6 +29,17 @@ private Q_SLOTS:
         QCOMPARE(DockGeometry::bottomPanelMargins(-1).bottom(), 0);
         QCOMPARE(DockGeometry::bottomPanelMargins(1000).bottom(), 160);
     }
+    void screenReconciliation()
+    {
+        using DockGeometry::screenIndexForUpdate;
+        QCOMPARE(screenIndexForUpdate(2, -1, 0, 1, true), 1); // saved startup index
+        QCOMPARE(screenIndexForUpdate(2, -1, 1, 9, true), 1); // invalid saved index
+        QCOMPARE(screenIndexForUpdate(2, 0, 1, 1, false), 0); // reordered, same output
+        QCOMPARE(screenIndexForUpdate(1, 0, 0, 1, false), 0); // earlier output removed
+        QCOMPARE(screenIndexForUpdate(2, -1, 1, 0, false), 1); // selected output lost
+        QCOMPARE(screenIndexForUpdate(1, -1, -1, 9, false), 0);
+        QCOMPARE(screenIndexForUpdate(0, -1, -1, 0, false), -1);
+    }
     void reserveTracksActualWidth()
     {
         QCOMPARE(DockGeometry::exclusiveZone(false, 340), 0);

@@ -1,4 +1,5 @@
 #include "GpuNaming.h"
+#include <QRegularExpression>
 
 namespace {
 // Read-only system-provided names can be precise or describe an entire GPU
@@ -31,6 +32,48 @@ bool specificName(const QString &source)
 } // namespace
 
 namespace GpuNaming {
+PciNames pciNames(const QByteArray &database, const QString &vendorId,
+                  const QString &deviceId, const QString &subVendorId,
+                  const QString &subDeviceId)
+{
+    const auto id = [](QString text) {
+        text = text.trimmed().toLower();
+        if (text.startsWith(QLatin1String("0x"))) text.remove(0, 2);
+        static const QRegularExpression hex(QStringLiteral("^[0-9a-f]{4}$"));
+        return hex.match(text).hasMatch() ? text.toLatin1() : QByteArray{};
+    };
+    const QByteArray vendor = id(vendorId), device = id(deviceId);
+    const QByteArray subVendor = id(subVendorId), subDevice = id(subDeviceId);
+    if (vendor.isEmpty() || device.isEmpty()) return {};
+    PciNames result;
+    bool inVendor = false, inDevice = false;
+    for (const auto &line : database.split('\n')) {
+        if (line.isEmpty() || line.startsWith('#')) continue;
+        if (line.startsWith("\t\t")) {
+            if (!inDevice || subVendor.isEmpty() || subDevice.isEmpty()) continue;
+            const auto parts = line.simplified().split(' ');
+            if (parts.size() >= 3 && parts[0].toLower() == subVendor
+                && parts[1].toLower() == subDevice) {
+                // PCI ID fields are separated from names by whitespace.
+                const auto text = line.simplified();
+                result.subsystem = QString::fromUtf8(text.mid(10)).trimmed();
+                break;
+            }
+        } else if (line.startsWith('\t')) {
+            if (inDevice) break;
+            inDevice = inVendor && line.size() >= 6
+                && line.mid(1, 4).toLower() == device && (line[5] == ' ' || line[5] == '\t');
+            if (inDevice) result.device = QString::fromUtf8(line.mid(5)).trimmed();
+        } else {
+            if (inVendor) break;
+            inVendor = line.size() >= 5 && line.left(4).toLower() == vendor
+                && (line[4] == ' ' || line[4] == '\t');
+            inDevice = false;
+        }
+    }
+    return result;
+}
+
 QString friendlyName(const QString &productName, const QString &pciDeviceName,
                      const QString &subsystemName, const QString &vendorId,
                      const QString &deviceId)

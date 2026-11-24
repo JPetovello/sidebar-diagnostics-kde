@@ -18,4 +18,4 @@ export CCACHE_DISABLE=1
 cmake -S "$root" -B "$root/build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build "$root/build" --parallel 4
 ctest --test-dir "$root/build" --output-on-failure
-printf '\nDevelopment binary: %s/build/sidebar-diagnostics-linux\n' "$root"
+printf '\nDevelopment binary: %s/build/sidebar-diagnostics-kde\n' "$root"

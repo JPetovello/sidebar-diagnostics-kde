@@ -2,6 +2,7 @@
 
 #include "ProcParsing.h"
 #include "CpuTopology.h"
+#include "DriveProbe.h"
 
 #include <QAbstractListModel>
 #include <QElapsedTimer>
@@ -9,8 +10,12 @@
 #include <QStringList>
 #include <QSet>
 #include <QTimer>
+#include <QVariant>
 #include <QVariantList>
 #include <QVector>
+#include <optional>
+#include <memory>
+#include <vector>
 
 class LocalSensors final : public QAbstractListModel {
     Q_OBJECT
@@ -37,7 +42,8 @@ public:
         HistoryTimeRole,
         SensorIdRole,
         DriveMountRole,
-        DriveLabelRole
+        DriveLabelRole,
+        CurrentValueRole
     };
 
     explicit LocalSensors(QObject *parent = nullptr);
@@ -77,31 +83,63 @@ private:
         QString label;
         QString display = QStringLiteral("Unavailable");
         bool available = false;
+        QVariant currentValue; // The last numeric reading only; no copied history in QML rows.
         QVariantList history;
         QVariantList historyTimes; // Monotonic ms, paired with each history sample.
         QString driveMount;
         QString driveLabel;
     };
 
+    friend class SensorStateTest;
+    friend class DriveProbeTest;
     void sample();
+    void sampleCpuCounters(const QByteArray &procStat);
+    void sampleMemory(const QByteArray &meminfo);
+    void sampleNetwork(const QList<ProcParsing::NetworkCounters> &adapters,
+                       const QHash<QString, QString> &ipv4,
+                       const QHash<QString, int> &interfaceIds, qint64 now);
+    void sampleVolumeIo(const QString &mount, const QString &prefix,
+                        const QString &fullName, const QString &dev,
+                        const ProcParsing::DiskCounters &current, qint64 now);
     void put(const QString &id, const QString &category, const QString &label,
-             const QString &display, bool available, double raw = 0.0,
+             const QString &display, bool available, std::optional<double> raw = std::nullopt,
              const QString &driveMount = {}, const QString &driveLabel = {});
-    void sampleGpu();
+    void invalidateMissingReadings();
+    void resetGpuHistory();
+    void sampleGpu(const QString &drmRoot = QStringLiteral("/sys/class/drm"));
     void sampleCpuTemperature();
-    void sampleRootIo(qint64 now);
-    void sampleVolumes(qint64 now);
+    void sampleDrives(qint64 now);
+    void acceptDriveSnapshot(const QString &mount, const QString &mountId, const QByteArray &reply);
+    void applyDriveReply(const QString &mount, const QString &mountId, const QByteArray &reply,
+                         const DriveStorage::MountIds &live);
+    void refreshDriveInventory(DriveStorage::Snapshot live);
+    void invalidateDriveCapacity(const QString &mount, const QString &mountId);
+    void resetDriveBaseline(const QString &mount);
+    void removeSensorRow(int row);
+    void pruneMissingNetworkSensors(const QStringList &activeAdapters);
+    void pruneMissingVolumeSensors(const QStringList &activeMounts);
 
     QVector<Item> m_items;
+    QSet<QString> m_sampledIds;
+    QString m_gpuIdentity;
+    QString m_cpuFanPath;
+    qint64 m_nextCpuFanSearch = 0;
     QHash<QString, int> m_ids;
     QTimer m_timer;
     QElapsedTimer m_clock;
     ProcParsing::CpuTotals m_previousCpu;
     QHash<int, ProcParsing::CpuTotals> m_previousCores;
-    ProcParsing::DiskCounters m_previousRootIo;
-    qint64 m_previousRootIoTime = -1;
-    QString m_previousRootDevice;
+    struct DriveJob {
+        QString mount;
+        std::unique_ptr<DriveProbe> probe;
+    };
+    std::vector<DriveJob> m_driveJobs;
+    DriveStorage::Snapshot m_driveReadings;
+    QHash<QString, qint64> m_driveNextProbe;
+    QHash<QString, qint64> m_driveLastSuccess;
+    QSet<QString> m_driveCapacityDirty;
     QHash<QString, ProcParsing::NetworkCounters> m_previousNetwork;
+    QHash<QString, int> m_previousInterfaceIds;
     qint64 m_previousNetTime = -1;
     QVariantList m_driveVolumes;
     QStringList m_driveMounts;

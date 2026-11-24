@@ -1,18 +1,12 @@
 #include "MonitoringPreferences.h"
+#include "SettingsPaths.h"
 
-#include <QCoreApplication>
 #include <QCryptographicHash>
-#include <QDir>
-#include <QFileInfo>
-#include <QUrl>
 
 namespace {
 QString localSettingsPath()
 {
-    QDir root(QCoreApplication::applicationDirPath());
-    root.cdUp(); // project/build -> project root
-    root.mkpath(QStringLiteral(".runtime/config"));
-    return root.filePath(QStringLiteral(".runtime/config/monitoring.ini"));
+    return SettingsPaths::filePath(QStringLiteral("monitoring.ini"));
 }
 
 bool isKnownCategory(const QString &s)
@@ -90,7 +84,7 @@ MonitoringPreferences::MonitoringPreferences(const QString &settingsPath, QObjec
             if (!m_settings.contains(key)) m_settings.setValue(key, legacy);
         }
         m_settings.remove(QStringLiteral("categories/Temperatures"));
-        m_settings.sync();
+        syncSettings();
     }
 }
 
@@ -123,7 +117,7 @@ void MonitoringPreferences::setCustomHardwareName(const QString &kind,
     if (clean == customHardwareName(kind, hardwareId)) return;
     if (clean.isEmpty()) m_settings.remove(key);
     else m_settings.setValue(key, clean);
-    m_settings.sync();
+    syncSettings();
     ++m_revision;
     Q_EMIT changed();
 }
@@ -152,7 +146,7 @@ QString MonitoringPreferences::metricKey(const QString &id)
 void MonitoringPreferences::persistBool(const QString &key, bool value)
 {
     m_settings.setValue(key, value);
-    m_settings.sync();
+    syncSettings();
     ++m_revision;
     Q_EMIT changed();
 }
@@ -195,7 +189,7 @@ void MonitoringPreferences::setCpuCoreMetricsEnabled(const QStringList &logicalP
         changedAny = true;
     }
     if (changedAny) {
-        m_settings.sync();
+        syncSettings();
         ++m_revision;
         Q_EMIT changed();
     }
@@ -280,7 +274,9 @@ bool MonitoringPreferences::networkAdapterIsPhysical(const QString &name) const
 
 bool MonitoringPreferences::publicIpVisible() const
 {
-    return m_settings.value(QStringLiteral("network/publicIpv4"), true).toBool();
+    // Privacy-by-default for a fresh installation; existing explicit settings
+    // remain authoritative. --no-public-ip always overrides this preference.
+    return m_settings.value(QStringLiteral("network/publicIpv4"), false).toBool();
 }
 
 void MonitoringPreferences::setPublicIpVisible(bool enabled)
@@ -341,4 +337,16 @@ bool MonitoringPreferences::shouldShow(const QString &sensorId, const QString &c
     const QString kind = remaining.mid(separator + 1);
     return m_adapters.contains(device) && networkAdapterEnabled(device)
            && networkMetricEnabled(device, kind);
+}
+
+// QSettings::status reports the first error encountered in this session.
+bool MonitoringPreferences::settingsError() const
+{
+    return m_settings.status() != QSettings::NoError;
+}
+
+void MonitoringPreferences::syncSettings()
+{
+    m_settings.sync();
+    Q_EMIT settingsErrorChanged();
 }

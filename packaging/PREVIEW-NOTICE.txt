@@ -1,0 +1,13 @@
+Sidebar Diagnostics for KDE Plasma — INTERNAL PACKAGE PREVIEW
+
+This 0.0.34 package is a local installation test artifact only.
+The project owner has not selected a distribution licence.
+This preliminary file is NOT a public distribution licence or the
+final copyright notice. Do not redistribute or publish this package.
+
+The final v0.1.0 release must contain an approved licence, appropriate
+copyright and third-party notices, reviewed dependency metadata, and
+successful DEB installation tests and source-archive review.
+
+Inspired by Sidebar Diagnostics for Windows by ArcadeRenegade:
+https://github.com/ArcadeRenegade/SidebarDiagnostics

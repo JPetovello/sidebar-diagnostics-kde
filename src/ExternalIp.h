@@ -3,6 +3,8 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QTimer>
+#include <QPointer>
+#include <QNetworkReply>
 
 class ExternalIp final : public QObject {
     Q_OBJECT
@@ -24,10 +26,12 @@ Q_SIGNALS:
     void changed();
 
 private:
+    friend class NetworkReplyTest;
     bool m_enabled;
     bool m_busy = false;
     QString m_address;
     QString m_status;
     QNetworkAccessManager m_manager;
     QTimer m_timer;
+    QPointer<QNetworkReply> m_reply;
 };

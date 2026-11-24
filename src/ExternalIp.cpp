@@ -1,4 +1,5 @@
 #include "ExternalIp.h"
+#include "BoundedReply.h"
 
 #include <QHostAddress>
 #include <QNetworkReply>
@@ -27,6 +28,15 @@ void ExternalIp::setEnabled(bool enabled)
         if (!m_busy) QTimer::singleShot(0, this, &ExternalIp::refresh);
     } else {
         m_timer.stop();
+        if (auto *reply = m_reply.data()) {
+            m_reply.clear();
+            // Do not accept a completion from an earlier opt-in session.
+            disconnect(reply, nullptr, this, nullptr);
+            reply->abort();
+            reply->deleteLater();
+        }
+        m_busy = false;
+        m_address.clear();
         m_status = QStringLiteral("Disabled");
     }
     Q_EMIT changed();
@@ -39,22 +49,24 @@ void ExternalIp::refresh()
     }
     m_busy = true;
     m_status = QStringLiteral("Checking…");
-    Q_EMIT changed();
 
-    // The ONLY optional outbound request in this prototype. No other network
-    // service, telemetry, update check or analytics code is present.
+    // Optional public IPv4 lookup, initiated only after explicit opt-in.
+    // The separate GitHub release checker runs only on a button click.
     QNetworkRequest request(QUrl(QStringLiteral("https://api4.ipify.org")));
     request.setTransferTimeout(5000);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::ManualRedirectPolicy);
     QNetworkReply *reply = m_manager.get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    m_reply = reply;
+    BoundedReply::watch(reply, this, 64, 5000, [this, reply](const BoundedReply::Result &result) {
+        if (m_reply.data() != reply) { reply->deleteLater(); return; }
+        m_reply.clear();
         const bool networkOk = reply->error() == QNetworkReply::NoError
                                && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
-        const QByteArray response = reply->readAll();
+        const QByteArray &response = result.data;
         const QString candidate = QString::fromLatin1(response).trimmed();
         QHostAddress parsed;
-        const bool addressOk = networkOk && response.size() <= 64
+        const bool addressOk = networkOk && !result.oversized && !result.timedOut
                                && parsed.setAddress(candidate)
                                && parsed.protocol() == QAbstractSocket::IPv4Protocol;
         if (!m_enabled) {
@@ -75,4 +87,5 @@ void ExternalIp::refresh()
         Q_EMIT changed();
         reply->deleteLater();
     });
+    Q_EMIT changed();
 }
