@@ -13,6 +13,7 @@
 #include <QVariant>
 #include <QVariantList>
 #include <QVector>
+#include <functional>
 #include <optional>
 #include <memory>
 #include <vector>
@@ -92,6 +93,11 @@ private:
 
     friend class SensorStateTest;
     friend class DriveProbeTest;
+    struct DriveIdentity {
+        explicit DriveIdentity(const DriveStorage::Reading &reading);
+        bool matches(const DriveStorage::Reading &reading) const;
+        QString mount, mountId, block, filesystem;
+    };
     void sample();
     void sampleCpuCounters(const QByteArray &procStat);
     void sampleMemory(const QByteArray &meminfo);
@@ -109,11 +115,11 @@ private:
     void sampleGpu(const QString &drmRoot = QStringLiteral("/sys/class/drm"));
     void sampleCpuTemperature();
     void sampleDrives(qint64 now);
-    void acceptDriveSnapshot(const QString &mount, const QString &mountId, const QByteArray &reply);
-    void applyDriveReply(const QString &mount, const QString &mountId, const QByteArray &reply,
-                         const DriveStorage::MountIds &live);
+    void sampleDriveCapacity(qint64 now);
+    void applyDriveReply(const DriveIdentity &identity, const QByteArray &reply,
+                         const std::optional<DriveStorage::Snapshot> &live);
     void refreshDriveInventory(DriveStorage::Snapshot live);
-    void invalidateDriveCapacity(const QString &mount, const QString &mountId);
+    void invalidateDriveCapacity(DriveStorage::Reading &reading);
     void resetDriveBaseline(const QString &mount);
     void removeSensorRow(int row);
     void pruneMissingNetworkSensors(const QStringList &activeAdapters);
@@ -130,11 +136,13 @@ private:
     ProcParsing::CpuTotals m_previousCpu;
     QHash<int, ProcParsing::CpuTotals> m_previousCores;
     struct DriveJob {
-        QString mount;
+        DriveIdentity identity;
         std::unique_ptr<DriveProbe> probe;
     };
+    bool canStartDriveProbe(const DriveStorage::Reading &reading) const;
     std::vector<DriveJob> m_driveJobs;
     DriveStorage::Snapshot m_driveReadings;
+    std::function<std::optional<DriveStorage::Snapshot>()> m_readDriveInventory = DriveStorage::mountInventory;
     QHash<QString, qint64> m_driveNextProbe;
     QHash<QString, qint64> m_driveLastSuccess;
     QSet<QString> m_driveCapacityDirty;

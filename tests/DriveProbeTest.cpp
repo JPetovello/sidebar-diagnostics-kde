@@ -2,6 +2,7 @@
 #include "LocalSensors.h"
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -33,6 +34,16 @@ QByteArray fixture()
 {
     return envelope({reading("/", "10")});
 }
+DriveStorage::Reading mountReading(const QString &mount, const QString &id)
+{
+    DriveStorage::Reading r;
+    r.mount = mount;
+    r.mountId = id;
+    r.block = "8:1";
+    r.filesystem = "ntfs3";
+    r.listed = true;
+    return r;
+}
 int output(const QByteArray &bytes)
 {
     return std::fwrite(bytes.constData(), 1, size_t(bytes.size()), stdout) == size_t(bytes.size())
@@ -42,10 +53,19 @@ int output(const QByteArray &bytes)
 
 class DriveProbeTest : public QObject {
     Q_OBJECT
+    static void holdThroughTimeout(DriveProbe &probe);
+    static bool waitForWorker(DriveProbe &probe);
+    static bool releaseHeldWorker(DriveProbe &probe);
+    static QModelIndex usageIndex(const LocalSensors &s, const QString &path);
 private Q_SLOTS:
     void mountInfoEscapesAndRemount();
     void sortedSnapshotAndRemoval();
     void independentCapacityAndRemount();
+    void reusedMountIdRejectsObsoleteCallback_data();
+    void reusedMountIdRejectsObsoleteCallback();
+    void remountProbesWithObsoleteWorker();
+    void repeatedRemountsLimitOverlap();
+    void saturatedSchedulerExpiresAndRecovers();
     void sharedSlotsAndHealthyProgress();
     void invalidReplies();
     void delayedHelperKeepsEventLoopResponsive();
@@ -118,25 +138,250 @@ void DriveProbeTest::independentCapacityAndRemount()
         backup = root; backup.mount = "/media/backup"; backup.mountId = backupId;
         return DriveStorage::Snapshot{root, backup};
     };
-    s.refreshDriveInventory(inventory("11"));
-    DriveStorage::MountIds live{{"/", "10"}, {"/media/backup", "11"}};
-    s.applyDriveReply("/", "10", envelope({reading("/", "10")}), live);
-    s.applyDriveReply("/media/backup", "11", envelope({reading("/media/backup", "11")}), live);
+    auto live = inventory("11");
+    s.refreshDriveInventory(live);
+    const LocalSensors::DriveIdentity root(s.m_driveReadings.at(0));
+    const LocalSensors::DriveIdentity original(s.m_driveReadings.at(1));
+    s.applyDriveReply(root, envelope({reading("/", "10")}), live);
+    s.applyDriveReply(original, envelope({reading("/media/backup", "11")}), live);
     QVERIFY(s.m_driveReadings.at(0).capacityValid);
     QVERIFY(s.m_driveReadings.at(1).capacityValid);
-    s.applyDriveReply("/media/backup", "11", "malformed", live);
+    s.applyDriveReply(original, {}, std::nullopt);
+    QVERIFY(s.m_driveReadings.at(1).capacityValid);
+    s.applyDriveReply(original, "malformed", live);
     QVERIFY(s.m_driveReadings.at(0).capacityValid);
     QVERIFY(!s.m_driveReadings.at(1).capacityValid);
     // Mount disappears while a probe is held, then a new mount takes its path.
     s.refreshDriveInventory({inventory("11").first()});
     QCOMPARE(s.m_driveReadings.size(), 1);
-    s.refreshDriveInventory(inventory("99"));
-    live["/media/backup"] = "99";
-    s.applyDriveReply("/media/backup", "11", envelope({reading("/media/backup", "11")}), live);
+    live = inventory("99");
+    s.refreshDriveInventory(live);
+    s.applyDriveReply(original, envelope({reading("/media/backup", "11")}), live);
     QVERIFY(!s.m_driveReadings.at(1).capacityValid);
-    s.applyDriveReply("/media/backup", "99", envelope({reading("/media/backup", "99")}), live);
+    s.applyDriveReply(LocalSensors::DriveIdentity(s.m_driveReadings.at(1)),
+                      envelope({reading("/media/backup", "99")}), live);
     QVERIFY(s.m_driveReadings.at(1).capacityValid);
     QVERIFY(s.m_driveReadings.at(0).capacityValid);
+}
+
+void DriveProbeTest::holdThroughTimeout(DriveProbe &probe)
+{
+    // The helper sleeps in userspace. Defer its signal for this one poll so
+    // that the production timeout path leaves a live child owning its lock.
+    const auto signal = probe.m_signal;
+    probe.m_signal = [](pid_t, int) { return 0; };
+    probe.m_timeoutMs = 0;
+    probe.poll();
+    probe.m_signal = signal;
+}
+
+bool DriveProbeTest::waitForWorker(DriveProbe &probe)
+{
+    QElapsedTimer limit;
+    limit.start();
+    // Poll without dispatching LocalSensors' queued real-inventory sample.
+    while (probe.busy() && !limit.hasExpired(2500)) {
+        probe.poll();
+        if (probe.busy()) QTest::qSleep(5);
+    }
+    return !probe.busy();
+}
+
+bool DriveProbeTest::releaseHeldWorker(DriveProbe &probe)
+{
+    return probe.busy() && ::kill(probe.m_pid, SIGKILL) == 0 && waitForWorker(probe);
+}
+
+QModelIndex DriveProbeTest::usageIndex(const LocalSensors &s, const QString &path)
+{
+    for (int row = 0; row < s.rowCount(); ++row) {
+        const auto index = s.index(row);
+        if (s.data(index, LocalSensors::DriveMountRole).toString() == path
+            && s.data(index, LocalSensors::SensorIdRole).toString().endsWith(".usage")) return index;
+    }
+    return {};
+}
+
+void DriveProbeTest::reusedMountIdRejectsObsoleteCallback_data()
+{
+    QTest::addColumn<bool>("success");
+    QTest::addColumn<bool>("changeBlock");
+    QTest::newRow("changed-block-success") << true << true;
+    QTest::newRow("changed-block-failure") << false << true;
+    QTest::newRow("changed-filesystem-success") << true << false;
+    QTest::newRow("changed-filesystem-failure") << false << false;
+}
+
+void DriveProbeTest::reusedMountIdRejectsObsoleteCallback()
+{
+    QFETCH(bool, success);
+    QFETCH(bool, changeBlock);
+    const QString path = "/media/reused";
+    const auto old = mountReading(path, "11");
+    DriveStorage::Snapshot live{old};
+    LocalSensors s;
+    s.m_timer.stop();
+    s.m_readDriveInventory = [&live] { return live; };
+    s.sampleDrives(0);
+    QCOMPARE(s.m_driveJobs.size(), size_t(1));
+    auto &probe = *s.m_driveJobs.front().probe;
+    Q_EMIT probe.completed(envelope({reading(path, "11")}));
+    QVERIFY(s.m_driveReadings.front().capacityValid);
+
+    // The mount table changes under the same path and ID before the cached model refreshes.
+    if (changeBlock) live.front().block = "8:2";
+    else live.front().filesystem = "ext4";
+    QCOMPARE(s.m_driveReadings.front().block, old.block);
+    QCOMPARE(s.m_driveReadings.front().filesystem, old.filesystem);
+    auto stale = reading(path, "11");
+    stale["usage"] = 80.0;
+    if (success) Q_EMIT probe.completed(envelope({stale}));
+    else Q_EMIT probe.failed();
+
+    const auto observed = s.m_driveReadings.front();
+    QVERIFY(releaseHeldWorker(probe));
+    QVERIFY2(observed.capacityValid, "obsolete failure invalidated cached capacity");
+    QCOMPARE(observed.usage, 50.0);
+}
+
+void DriveProbeTest::remountProbesWithObsoleteWorker()
+{
+    const QString path = "/media/fixture";
+    DriveStorage::Snapshot live{mountReading(path, "11")};
+    LocalSensors s;
+    s.m_timer.stop();
+    s.m_readDriveInventory = [&live] { return live; };
+    s.sampleDrives(0);
+    QCOMPARE(s.m_driveJobs.size(), size_t(1));
+    auto &old = *s.m_driveJobs.front().probe;
+    live = {mountReading(path, "99")};
+    s.sampleDrives(1);
+    QCOMPARE(s.m_driveJobs.size(), size_t(1));
+    holdThroughTimeout(old);
+    QVERIFY(old.busy() && old.timedOut());
+    const int freeSlot = DriveStorage::acquireWorkerSlot();
+    QVERIFY2(freeSlot >= 0, "the healthy replacement needs a free shared slot");
+    ::close(freeSlot);
+    s.sampleDrives(2);
+    QCOMPARE(s.m_driveJobs.size(), size_t(2));
+    QCOMPARE(s.m_driveJobs.back().identity.mountId, QString("99"));
+
+    auto &replacement = *s.m_driveJobs.back().probe;
+    QSignalSpy completed(&replacement, &DriveProbe::completed);
+    QVERIFY(waitForWorker(replacement));
+    QCOMPARE(completed.size(), 1);
+    QVERIFY(old.busy());
+    s.sampleDrives(3);
+    auto index = usageIndex(s, path);
+    QVERIFY(index.isValid());
+    QVERIFY(s.data(index, LocalSensors::AvailableRole).toBool());
+    QCOMPARE(s.data(index, LocalSensors::CurrentValueRole).toDouble(), 72.0);
+
+    // Inject obsolete delivery at the callback boundary after the real IPC publication.
+    Q_EMIT old.completed(envelope({reading(path, "11")}));
+    Q_EMIT old.failed();
+    QVERIFY(s.m_driveReadings.front().capacityValid);
+    QCOMPARE(s.m_driveReadings.front().usage, 72.0);
+    s.sampleDrives(4);
+    index = usageIndex(s, path);
+    QVERIFY(s.data(index, LocalSensors::AvailableRole).toBool());
+    QCOMPARE(s.data(index, LocalSensors::CurrentValueRole).toDouble(), 72.0);
+    QVERIFY(releaseHeldWorker(old));
+}
+
+void DriveProbeTest::repeatedRemountsLimitOverlap()
+{
+    const QString path = "/media/fixture";
+    LocalSensors s;
+    s.m_timer.stop();
+    s.refreshDriveInventory({mountReading(path, "11")});
+    s.sampleDriveCapacity(0);
+    QCOMPARE(s.m_driveJobs.size(), size_t(1));
+    auto &first = *s.m_driveJobs.front().probe;
+    holdThroughTimeout(first);
+    s.sampleDriveCapacity(DriveStorage::ScanIntervalMs);
+    QCOMPARE(s.m_driveJobs.size(), size_t(1)); // unchanged identity stays excluded
+
+    s.refreshDriveInventory({mountReading(path, "12")});
+    s.sampleDriveCapacity(11000);
+    QCOMPARE(s.m_driveJobs.size(), size_t(2));
+    auto &second = *s.m_driveJobs.back().probe;
+    holdThroughTimeout(second);
+    QVERIFY(second.busy() && second.timedOut());
+    for (int id = 13; id <= 15; ++id) {
+        s.refreshDriveInventory({mountReading(path, QString::number(id))});
+        s.sampleDriveCapacity(id * 1000);
+        QCOMPARE(s.m_driveJobs.size(), size_t(2));
+        QCOMPARE(s.m_driveJobs.back().identity.mountId, QString("12"));
+    }
+
+    QVERIFY(releaseHeldWorker(first));
+    s.sampleDriveCapacity(16000);
+    QCOMPARE(s.m_driveJobs.size(), size_t(2));
+    QCOMPARE(s.m_driveJobs.front().identity.mountId, QString("12"));
+    QCOMPARE(s.m_driveJobs.back().identity.mountId, QString("15"));
+    QVERIFY(second.busy());
+    QVERIFY(releaseHeldWorker(second));
+    QVERIFY(releaseHeldWorker(*s.m_driveJobs.back().probe));
+}
+
+void DriveProbeTest::saturatedSchedulerExpiresAndRecovers()
+{
+    const QString pending = "/media/pending";
+    DriveStorage::Snapshot live{mountReading(pending, "99")};
+    LocalSensors s;
+    s.m_timer.stop();
+    s.m_readDriveInventory = [&live] { return live; };
+    s.sampleDrives(0);
+    QCOMPARE(s.m_driveJobs.size(), size_t(1));
+    QVERIFY(waitForWorker(*s.m_driveJobs.front().probe));
+    s.sampleDrives(1);
+    QVERIFY(s.m_driveReadings.last().capacityValid);
+    // Age the cached IPC sample without sleeping through the 30-second TTL.
+    const qint64 expireAt = DriveStorage::ScanIntervalMs + 100;
+    s.m_driveLastSuccess[pending] = expireAt - DriveStorage::CapacityMaxAgeMs;
+
+    for (int i = 0; i < DriveStorage::MaxWorkers; ++i)
+        live.append(mountReading(QString("/media/held%1").arg(i), QString::number(i + 10)));
+    s.sampleDrives(2);
+    QCOMPARE(s.m_driveJobs.size(), size_t(DriveStorage::MaxWorkers));
+    for (auto &job : s.m_driveJobs) {
+        holdThroughTimeout(*job.probe);
+        QVERIFY(job.probe->busy() && job.probe->timedOut());
+    }
+
+    LocalSensors other;
+    other.m_timer.stop();
+    other.refreshDriveInventory({mountReading("/media/other", "100")});
+    other.sampleDriveCapacity(0);
+    QVERIFY(other.m_driveJobs.empty());
+    s.sampleDrives(expireAt - 1);
+    QVERIFY(s.data(usageIndex(s, pending), LocalSensors::AvailableRole).toBool());
+    s.sampleDrives(expireAt);
+    QVERIFY(!s.data(usageIndex(s, pending), LocalSensors::AvailableRole).toBool());
+    s.sampleDrives(expireAt + 1000);
+    QCOMPARE(s.m_driveJobs.size(), size_t(DriveStorage::MaxWorkers));
+
+    const auto releasedMount = s.m_driveJobs.front().identity.mount;
+    QVERIFY(releaseHeldWorker(*s.m_driveJobs.front().probe));
+    live.removeIf([&](const auto &r) { return r.mount == releasedMount; });
+    s.sampleDrives(expireAt + 2000);
+    QCOMPARE(s.m_driveJobs.size(), size_t(DriveStorage::MaxWorkers));
+    QCOMPARE(s.m_driveJobs.back().identity.mount, pending);
+    auto &recovery = *s.m_driveJobs.back().probe;
+    QSignalSpy completed(&recovery, &DriveProbe::completed);
+    QVERIFY(waitForWorker(recovery));
+    QCOMPARE(completed.size(), 1);
+    s.sampleDrives(expireAt + 2001);
+    QCOMPARE(s.m_driveJobs.size(), size_t(DriveStorage::MaxWorkers - 1));
+    const auto index = usageIndex(s, pending);
+    QVERIFY(s.data(index, LocalSensors::AvailableRole).toBool());
+    QCOMPARE(s.data(index, LocalSensors::CurrentValueRole).toDouble(), 64.0);
+
+    other.sampleDriveCapacity(expireAt + 2000);
+    QCOMPARE(other.m_driveJobs.size(), size_t(1));
+    QVERIFY(releaseHeldWorker(*other.m_driveJobs.front().probe));
+    for (auto &job : s.m_driveJobs) QVERIFY(releaseHeldWorker(*job.probe));
 }
 
 void DriveProbeTest::sharedSlotsAndHealthyProgress()
@@ -252,7 +497,7 @@ void DriveProbeTest::realHelperScan()
 
 void DriveProbeTest::sensorModelContinuesDuringBlockedScan()
 {
-    LocalSensors sensors; // This test executable sleeps in production helper mode.
+    LocalSensors sensors; // The root helper fixture sleeps in production helper mode.
     const auto historyCount = [&sensors](const QString &id) {
         for (int i = 0; i < sensors.rowCount(); ++i) {
             const auto index = sensors.index(i, 0);
@@ -270,6 +515,14 @@ int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     if (argc == 4 && !std::strcmp(argv[1], DriveStorage::ProbeArgument)) {
+        if (!DriveStorage::validInheritedWorkerSlot(DriveStorage::WorkerLockFd)) return 1;
+        const auto path = QFile::decodeName(argv[2]);
+        const auto id = QString::fromLatin1(argv[3]);
+        if ((path == "/media/fixture" || path == "/media/pending") && id == "99") {
+            auto row = reading(path, id);
+            row["usage"] = path == "/media/fixture" ? 72.0 : 64.0;
+            return output(envelope({row}));
+        }
         QThread::sleep(30); return 1;
     }
     if (argc == 2) {

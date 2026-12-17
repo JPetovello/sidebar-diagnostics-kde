@@ -678,48 +678,48 @@ void LocalSensors::resetDriveBaseline(const QString &mount)
     }
 }
 
-void LocalSensors::invalidateDriveCapacity(const QString &mount, const QString &mountId)
+LocalSensors::DriveIdentity::DriveIdentity(const DriveStorage::Reading &reading)
+    : mount(reading.mount), mountId(reading.mountId), block(reading.block), filesystem(reading.filesystem)
 {
-    for (auto &r : m_driveReadings) {
-        if (r.mount != mount || r.mountId != mountId) continue;
-        r.capacityValid = false;
-        m_driveCapacityDirty.remove(mount);
-        m_driveLastSuccess.remove(mount);
-        break;
-    }
 }
 
-void LocalSensors::acceptDriveSnapshot(const QString &mount, const QString &mountId,
-                                       const QByteArray &reply)
+bool LocalSensors::DriveIdentity::matches(const DriveStorage::Reading &reading) const
 {
-    const auto live = DriveStorage::mountIds();
-    if (!live) { invalidateDriveCapacity(mount, mountId); return; }
-    applyDriveReply(mount, mountId, reply, *live);
+    return mount == reading.mount && mountId == reading.mountId
+        && block == reading.block && filesystem == reading.filesystem;
 }
 
-void LocalSensors::applyDriveReply(const QString &mount, const QString &mountId,
-                                    const QByteArray &reply, const DriveStorage::MountIds &live)
+void LocalSensors::invalidateDriveCapacity(DriveStorage::Reading &reading)
 {
+    reading.capacityValid = false;
+    m_driveCapacityDirty.remove(reading.mount);
+    m_driveLastSuccess.remove(reading.mount);
+}
+
+void LocalSensors::applyDriveReply(const DriveIdentity &identity, const QByteArray &reply,
+                                  const std::optional<DriveStorage::Snapshot> &live)
+{
+    // A callback can arrive before the next inventory refresh sees the remount.
+    if (!live || std::none_of(live->cbegin(), live->cend(), [&](const auto &r) {
+            return identity.matches(r);
+        })) return;
+    const auto current = std::find_if(m_driveReadings.begin(), m_driveReadings.end(),
+                                      [&](const auto &r) { return identity.matches(r); });
+    if (current == m_driveReadings.end()) return;
+
     const auto next = DriveStorage::decode(reply);
-    if (!next || next->size() != 1 || live.value(mount) != mountId
-        || next->first().mount != mount || next->first().mountId != mountId) {
-        invalidateDriveCapacity(mount, mountId);
+    if (!next || !identity.matches(next->first()) || !next->first().capacityValid) {
+        invalidateDriveCapacity(*current);
         return;
     }
-    for (auto &r : m_driveReadings) {
-        if (r.mount != mount || r.mountId != mountId) continue;
-        const auto &update = next->first();
-        if (r.block != update.block || r.filesystem != update.filesystem || !update.capacityValid) {
-            invalidateDriveCapacity(mount, mountId);
-            return;
-        }
-        r.name = update.name;
-        r.capacityValid = true;
-        r.usage = update.usage; r.used = update.used; r.available = update.available;
-        m_driveLastSuccess.insert(mount, m_clock.elapsed());
-        m_driveCapacityDirty.insert(mount);
-        break;
-    }
+    const auto &update = next->first();
+    current->name = update.name;
+    current->capacityValid = true;
+    current->usage = update.usage;
+    current->used = update.used;
+    current->available = update.available;
+    m_driveLastSuccess.insert(identity.mount, m_clock.elapsed());
+    m_driveCapacityDirty.insert(identity.mount);
 }
 
 void LocalSensors::refreshDriveInventory(DriveStorage::Snapshot live)
@@ -729,7 +729,7 @@ void LocalSensors::refreshDriveInventory(DriveStorage::Snapshot live)
     for (const auto &old : m_driveReadings) {
         const auto i = indexByMount.value(old.mount, -1);
         auto *match = i < 0 ? nullptr : &live[i];
-        if (!match || match->mountId != old.mountId || match->block != old.block || match->filesystem != old.filesystem) {
+        if (!match || !DriveIdentity(old).matches(*match)) {
             resetDriveBaseline(old.mount);
             m_driveNextProbe.remove(old.mount);
             m_driveLastSuccess.remove(old.mount);
@@ -743,47 +743,60 @@ void LocalSensors::refreshDriveInventory(DriveStorage::Snapshot live)
     m_driveReadings = std::move(live);
 }
 
-void LocalSensors::sampleDrives(qint64 now)
+bool LocalSensors::canStartDriveProbe(const DriveStorage::Reading &reading) const
 {
-    // The inventory comes from kernel metadata alone, not from stat/statvfs.
-    // A held child cannot hide other mounts or prevent discovering new mounts.
-    if (auto live = DriveStorage::mountInventory()) refreshDriveInventory(std::move(*live));
+    bool hasObsoleteWorker = false;
+    for (const auto &job : m_driveJobs) {
+        if (job.identity.mount != reading.mount) continue;
+        // Only one timed-out worker for a different identity may overlap a replacement.
+        if (hasObsoleteWorker || job.identity.matches(reading) || !job.probe->timedOut()) return false;
+        hasObsoleteWorker = true;
+    }
+    return true;
+}
+
+void LocalSensors::sampleDriveCapacity(qint64 now)
+{
     std::erase_if(m_driveJobs, [](const DriveJob &job) { return !job.probe->busy(); });
     // Old readings expire even when all global slots are occupied. Never
     // pretend stale data is current just because no replacement can start.
     for (auto &r : m_driveReadings) {
         if (r.capacityValid && now - m_driveLastSuccess.value(r.mount, -DriveStorage::CapacityMaxAgeMs)
-            >= DriveStorage::CapacityMaxAgeMs) invalidateDriveCapacity(r.mount, r.mountId);
+            >= DriveStorage::CapacityMaxAgeMs) invalidateDriveCapacity(r);
     }
     // Oldest due mount first; equal deadlines preserve inventory order. Do
-    // not queue unbounded requests, or retry a path with a still-held child.
+    // not queue unbounded requests or retry a still-held mount identity.
     while (m_driveJobs.size() < size_t(DriveStorage::MaxWorkers)) {
         const DriveStorage::Reading *chosen = nullptr;
         for (const auto &r : m_driveReadings) {
             if (m_driveNextProbe.value(r.mount, 0) > now) continue;
-            if (std::any_of(m_driveJobs.begin(), m_driveJobs.end(), [&](const DriveJob &job) {
-                return job.mount == r.mount;
-            })) continue;
+            if (!canStartDriveProbe(r)) continue;
             if (!chosen || m_driveNextProbe.value(r.mount, 0) < m_driveNextProbe.value(chosen->mount, 0))
                 chosen = &r;
         }
         if (!chosen) break;
-        const QString mount = chosen->mount, id = chosen->mountId;
+        const DriveIdentity identity(*chosen);
         auto probe = std::make_unique<DriveProbe>(QCoreApplication::applicationFilePath(),
-            QStringList{QString::fromLatin1(DriveStorage::ProbeArgument), mount, id});
-        connect(probe.get(), &DriveProbe::completed, this, [this, mount, id](const QByteArray &reply) {
-            acceptDriveSnapshot(mount, id, reply);
-        });
-        connect(probe.get(), &DriveProbe::failed, this, [this, mount, id] {
-            invalidateDriveCapacity(mount, id);
-        });
+            QStringList{QString::fromLatin1(DriveStorage::ProbeArgument), identity.mount, identity.mountId});
+        const auto handleReply = [this, identity](const QByteArray &reply) {
+            applyDriveReply(identity, reply, m_readDriveInventory());
+        };
+        connect(probe.get(), &DriveProbe::completed, this, handleReply);
+        connect(probe.get(), &DriveProbe::failed, this, [handleReply] { handleReply({}); });
         if (!probe->start()) {
-            m_driveNextProbe.insert(mount, now + 1000);
+            m_driveNextProbe.insert(identity.mount, now + 1000);
             break; // no shared slot; retry on next tick without starving other paths
         }
-        m_driveNextProbe.insert(mount, now + DriveStorage::ScanIntervalMs);
-        m_driveJobs.push_back({mount, std::move(probe)});
+        m_driveNextProbe.insert(identity.mount, now + DriveStorage::ScanIntervalMs);
+        m_driveJobs.push_back({identity, std::move(probe)});
     }
+}
+
+void LocalSensors::sampleDrives(qint64 now)
+{
+    // Inventory and throughput come from kernel metadata, even while all workers are held.
+    if (auto live = m_readDriveInventory()) refreshDriveInventory(std::move(*live));
+    sampleDriveCapacity(now);
 
     QVariantList volumes;
     QStringList mounts;

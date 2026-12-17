@@ -203,7 +203,13 @@ QByteArray scanVolume(const QString &mount, const QString &mountId)
 // lock files (unlink/recreate would permit two owners of the same slot).
 static QByteArray workerDirectory()
 {
-    return QByteArray("/tmp/sidebar-diagnostics-drive-probes-") + QByteArray::number(::getuid());
+#ifdef SIDEBAR_DRIVE_TEST_LOCK_DIRECTORY
+    // Keep the regression executable's real flock slots local to its build.
+    const auto root = QFile::encodeName(QCoreApplication::applicationDirPath());
+#else
+    const QByteArray root("/tmp");
+#endif
+    return root + "/sidebar-diagnostics-drive-probes-" + QByteArray::number(::getuid());
 }
 
 bool validInheritedWorkerSlot(int fd)
@@ -350,6 +356,7 @@ bool DriveProbe::start()
     if (busy()) return false;
     m_reply.clear();
     m_aborted = false;
+    m_timedOut = false;
     int lock = DriveStorage::acquireWorkerSlot();
     if (lock >= 0 && lock <= STDERR_FILENO) {
         const int moved = ::fcntl(lock, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
@@ -424,7 +431,10 @@ void DriveProbe::poll()
     int status = 0;
     const pid_t reaped = ::waitpid(m_pid, &status, WNOHANG);
     if (reaped == 0 || (reaped < 0 && errno == EINTR)) {
-        if (!m_aborted && m_elapsed.elapsed() >= m_timeoutMs) abortScan();
+        if (m_elapsed.elapsed() >= m_timeoutMs) {
+            m_timedOut = true;
+            abortScan();
+        }
         return;
     }
     // If the child exited between read and waitpid, drain the remaining bytes

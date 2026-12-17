@@ -54,6 +54,7 @@ public:
                         int timeoutMs = DriveStorage::ScanTimeoutMs, QObject *parent = nullptr);
     ~DriveProbe() override;
     bool busy() const { return m_pid > 0; }
+    bool timedOut() const { return m_timedOut; }
     bool start();
 Q_SIGNALS:
     void completed(const QByteArray &reply);
@@ -72,6 +73,7 @@ private:
     pid_t m_pid = -1;
     int m_fd = -1;
     bool m_aborted = false;
+    bool m_timedOut = false;
     // Private test seam for a child whose termination is deferred by the kernel.
     int (*m_signal)(pid_t, int) = ::kill;
 };

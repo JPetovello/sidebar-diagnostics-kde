@@ -45,11 +45,15 @@ No mounted-path lookup is performed on the GUI thread. Block counters remain
 at 1 Hz. Each filesystem's capacity and optional display label are queried
 by a separate headless invocation of the same executable, due normally every
 10 seconds. The parent accepts exactly one version-2 volume reply (at most
-1 MiB), checks the requested identity and current mount ID, and updates that
-volume alone. Failed, malformed or obsolete results never invalidate healthy
-volumes. Capacity is unavailable after a failed probe or 30 seconds without a
-successful sample. Metadata remains selectable even if capacity is unavailable.
-Unmount/remount identity changes discard old capacity and throughput history.
+1 MiB). Before applying success or failure, it verifies the requested path,
+mount ID, block-device number and filesystem type against fresh mount metadata
+and the cached inventory. This rejects obsolete callbacks even before the next
+inventory refresh when a numeric ID is reused with different backing metadata.
+Capacity becomes unavailable after a failed probe for the current identity or
+30 seconds without a successful sample. Metadata remains selectable while
+capacity is unavailable. Identity changes clear old capacity and throughput
+history. A remount that reuses every identity field is indistinguishable from
+the original mount using these fields alone.
 
 At most four capacity workers may hold slots at once per user, including
 concurrent or restarted application instances. Nonblocking `flock` locks are
@@ -60,8 +64,11 @@ still-live child retains its slot even when the GUI exits; while the GUI is
 alive, an application-owned timer reaps children of destroyed controllers.
 A healthy mount can use other free slots while a failed one remains held.
 If all slots remain stuck, metadata and other sensors continue, but capacity
-must wait for a slot. A remount at the same path cannot launch a second worker
-until its previous child is reaped. Linux D-state termination is not guaranteed.
+polling waits for a slot to become available and resumes on a later sampling
+tick. After an obsolete worker times out, a remount at the same path can use a
+free slot. Each scheduler allows at most two live workers per path and keeps
+tracking the old child until it can be reaped. Linux D-state termination is not
+guaranteed.
 
 The mount inventory now comes directly from kernel metadata, so some real
 mounts which Qt previously omitted may appear (virtual filesystem types are

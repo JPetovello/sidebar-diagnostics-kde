@@ -132,6 +132,7 @@ if(BUILD_TESTING)
             src/GpuNaming.h src/GpuNaming.cpp
             src/ProcParsing.h src/ProcParsing.cpp)
         target_include_directories(drive-probe-test PRIVATE src)
+        target_compile_definitions(drive-probe-test PRIVATE SIDEBAR_DRIVE_TEST_LOCK_DIRECTORY)
         target_link_libraries(drive-probe-test PRIVATE Qt6::Core Qt6::Network Qt6::Test)
         add_test(NAME drive-probe-test COMMAND drive-probe-test)
         set_tests_properties(drive-probe-test PROPERTIES TIMEOUT 45 RESOURCE_LOCK sidebar-drive-probes)
