@@ -76,6 +76,7 @@ including original SVG artwork; editor backups and generated files are not
 implicitly added. The source archive and installed packages intentionally exclude historical
 `upgrade-from-v*.py` development scripts, `.updates` archives and development
 runtime settings. The DEB includes full licensing notices and app icons.
+See the [DEB permissions and native qualification procedure](docs/deb-packaging.md).
 
 ## Documentation
 

@@ -112,6 +112,10 @@ qt_add_resources(sidebar-diagnostics-kde "sidebar-app-icon"
 # Historical WReX upgrade scripts, local configuration, and development
 # archives are deliberately NOT part of the installed DEB payload.
 include(GNUInstallDirs)
+set(CMAKE_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS
+    OWNER_READ OWNER_WRITE OWNER_EXECUTE
+    GROUP_READ GROUP_EXECUTE
+    WORLD_READ WORLD_EXECUTE)
 install(TARGETS sidebar-diagnostics-kde RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(FILES packaging/io.github.jpetovello.SidebarDiagnostics.desktop
         DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")

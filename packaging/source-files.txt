@@ -4,6 +4,7 @@ LICENSE
 NOTICE
 README.md
 docs/architecture.md
+docs/deb-packaging.md
 docs/licensing.md
 icons/app/approved-original.png
 icons/app/icon-128.png
@@ -35,6 +36,7 @@ packaging/build-release-wrex.sh
 packaging/io.github.jpetovello.SidebarDiagnostics.desktop
 packaging/make-source-archive.py
 packaging/source-files.txt
+packaging/validate-deb-payload.py
 qml/AboutIcon.qml
 qml/Main.qml
 qml/MonitorSettingsWindow.qml
@@ -85,3 +87,5 @@ tests/SensorStateTest.cpp
 tests/SettingsPathsTest.cpp
 tests/TypographyValuesTest.cpp
 tests/UpdateCheckerTest.cpp
+tests/test_deb_payload.py
+tests/test_release_staging.py

@@ -7,7 +7,8 @@ if [[ "$(hostname -s)" != "SubaruWRX" || "$root" != "$expected" || "$EUID" == 0 
   echo 'STOP: Run as a normal user on WReX / SubaruWRX in the known project.' >&2
   exit 2
 fi
-for executable in cmake ctest cpack dpkg-deb ninja; do
+umask 022
+for executable in cmake ctest cpack dpkg-deb ninja python3; do
   command -v "$executable" >/dev/null || {
     printf 'STOP: Missing tool %s. Nothing was installed.\n' "$executable" >&2
     exit 2
@@ -26,6 +27,10 @@ cmake -S "$root" -B "$preview/build" -G Ninja \
   -DBUILD_TESTING=ON \
   -DSIDEBAR_REQUIRE_LAYER_SHELL=ON \
   -DSIDEBAR_BUILD_PREVIEW_PACKAGES=ON
+if [[ ! -f "$preview/build/CPackConfig.cmake" ]]; then
+  echo 'STOP: This CMake configuration does not produce a DEB preview configuration.' >&2
+  exit 1
+fi
 cmake --build "$preview/build" --parallel 4
 ctest --test-dir "$preview/build" --output-on-failure
 cpack --config "$preview/build/CPackConfig.cmake" -G DEB -B "$preview/packages"
@@ -37,6 +42,7 @@ if (( ${#debs[@]} != 1 )); then
 fi
 dpkg-deb --contents "${debs[0]}" > "$preview/deb-contents.txt"
 dpkg-deb --field "${debs[0]}" > "$preview/deb-control.txt"
+python3 "$root/packaging/validate-deb-payload.py" --preview "${debs[0]}"
 for required in 'usr/bin/sidebar-diagnostics-kde' \
                 'usr/share/applications/io.github.jpetovello.SidebarDiagnostics.desktop' \
                 'usr/share/icons/hicolor/256x256/apps/io.github.jpetovello.SidebarDiagnostics.png'; do
