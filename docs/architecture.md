@@ -26,6 +26,48 @@ DockController/LayerShellQt for Wayland anchoring and workspace reservation.
   unconditionally by `--no-public-ip`. Checking GitHub releases is a distinct,
   manual-only request on button click. No telemetry or automatic update action.
 
+## Startup at login
+
+The checkbox at the bottom of Settings → About reflects the effective
+`autostart/io.github.jpetovello.SidebarDiagnostics.desktop` entry for KDE.
+The controller checks `XDG_CONFIG_HOME` first, then `XDG_CONFIG_DIRS` in order.
+The defaults are `~/.config` and `/etc/xdg`. The first entry shadows lower
+priorities, including when `Hidden=true`, the KDE desktop filters exclude it,
+or its `TryExec` is unavailable. An indeterminate entry appears partially
+checked with an error. KDE-specific configuration conditions and session-specific
+activation rules are left to KDE and reported as indeterminate.
+
+For changes to autostart, the user configuration directory and its `autostart`
+subdirectory must belong to the effective user and exclude world write access.
+Existing directories may be group-writable. The controller relies on the
+filesystem to enforce group and ACL permissions, including those on ancestor
+directories. Principals with write access to a directory can still replace
+entries in it, including launchers with mode `0600`, when filesystem rules
+permit. KDE resolves the configured path again at login.
+
+The application creates a per-user launcher with
+`Exec=sidebar-diagnostics-kde --layer-shell`, or a per-user `Hidden=true`
+mask to disable a compatible system launcher. The checkbox can disable an
+unmodified KDE-created user launcher that matches the embedded packaged desktop
+entry byte for byte. Enabling it again uses the normal launcher creation or
+system-entry logic. Sidebar Diagnostics can replace or remove only those exact
+copies and its exact generated templates. Each must be a regular file owned by
+the effective user, have one link, and exclude group and other write access.
+The management marker is recognized metadata. Authorization also requires the
+exact file contents and the filesystem checks. Customized entries, conflicting
+entries and system files are preserved. No separate startup preference is saved.
+
+The controller uses Linux file descriptors, no-follow path traversal and
+no-replace renames. It creates staging directories with mode `0700` and checks
+that the effective user owns them and that group and other write access are
+disabled. It stages complete launchers with mode `0600` before publishing them
+and checks the captured file again before removing it. The directory lock
+coordinates Sidebar Diagnostics instances. An external editor can still race
+a request.
+If it prevents restoration, the error names the preserved file for recovery.
+A replacement can briefly expose the lower-priority entry. Interruptions can
+leave a staged file, and the operation does not guarantee crash durability.
+
 ## GPU identity and graph units
 
 The first usable DRM device is selected with utilization-capable devices preferred.
@@ -91,8 +133,9 @@ helper requests before opening a GUI. No system Qt upgrade is required.
   and compositor combinations remain unverified.
 - Historic v0.0.3 proof-of-concept notes are preserved in CHANGELOG.md. They
   are not the current status of sensor selection, themes or docking.
-- Alerts, notifications, system-tray integration, start-at-login and full parity
-  with the upstream Windows app are not yet implemented or verified.
+- Alerts, notifications, system-tray integration and full parity with the
+  upstream Windows app are not yet implemented or verified. Native KDE
+  login qualification for start-at-login remains open.
 - Installed DEB acceptance, licensing/notice review, and source-release
   validation remain open; other Linux distributions can build from source.
 - CMake install rules stage only the runtime executable, .desktop entry and

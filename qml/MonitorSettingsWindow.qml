@@ -479,6 +479,7 @@ ApplicationWindow {
 
     onVisibleChanged: {
         if (visible) {
+            autostart.refresh()
             geometryTrackingReady = false
             geometrySaveTimer.stop()
             // Restore only after the actual target screen has been assigned.
@@ -766,6 +767,36 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                             }
                         }
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 5
+                        implicitHeight: 1
+                        color: "#334658"
+                    }
+                    ReadableCheckBox {
+                        text: "Start automatically at login"
+                        Layout.fillWidth: true
+                        enabled: autostart.known
+                        checkState: !autostart.known ? Qt.PartiallyChecked
+                                    : autostart.enabled ? Qt.Checked : Qt.Unchecked
+                        // Keep the check mark bound to the actual on-disk state.
+                        nextCheckState: function() { return checkState }
+                        onClicked: autostart.setEnabled(!autostart.enabled)
+                    }
+                    Label {
+                        text: "Automatically launch Sidebar Diagnostics when you sign in to KDE Plasma."
+                        color: settingsWindow.subtleColor
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                    Label {
+                        visible: autostart.error.length > 0
+                        text: autostart.error
+                        textFormat: Text.PlainText
+                        color: "#ffb86c"
+                        wrapMode: Text.WrapAnywhere
+                        Layout.fillWidth: true
                     }
                 }
             }

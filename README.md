@@ -4,14 +4,16 @@ A native Linux C++20 / Qt 6 / QML hardware-monitoring sidebar for KDE Plasma 6
 on Wayland. Inspired by [Sidebar Diagnostics by ArcadeRenegade](https://github.com/ArcadeRenegade/SidebarDiagnostics),
 but independently implemented for Linux.
 
-**Version:** 0.1.0 private development checkpoint.
+**Version:** 0.1.0 (initial public beta).
 
 **Licence:** GNU GPL version 3 or later (`GPL-3.0-or-later`); see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
 
-**N8 remains unresolved.** Prior native KDE/Wayland shutdown testing reported
-LeakSanitizer findings after opening the context menu or Settings. The
-automated regression suite does not cover those shutdown scenarios.
-**Public release is on HOLD** pending independent engineering acceptance.
+**Target platform:** Ubuntu 26.04 LTS, KDE Plasma 6,
+Wayland, amd64.
+
+This initial beta has been tested on physical hardware and in a clean
+Kubuntu virtual machine. Hardware sensor availability varies by system.
+Not all hardware and monitor hot-plug configurations have been qualified.
 
 ## Features
 
@@ -27,6 +29,7 @@ automated regression suite does not cover those shutdown scenarios.
 - Optional public IPv4 lookup through api4.ipify.org, **disabled by default**;
   CLI `--no-public-ip` always blocks it.
 - Manually initiated **public** GitHub release checking, without automatic updates or downloads. It cannot access private releases.
+- Optional automatic startup when signing in to KDE Plasma.
 
 Some sensors depend on available Linux kernel/hardware interfaces. GPU monitoring
 uses a single DRM GPU, prefers the AMD-style utilization interface and can report
@@ -39,6 +42,21 @@ for the session because Qt retains the first error. Unmounted
 filesystem volumes are not included in the Drives view. Alert thresholds and
 complete feature parity with the Windows application are not yet claimed.
 The saved alert-colour setting is reserved for future alert functionality.
+
+## Automatic startup
+
+To launch Sidebar Diagnostics automatically when you sign in to KDE Plasma,
+open Settings → About and enable **Start automatically at login**.
+
+To disable automatic startup, uncheck the option.
+
+Automatic startup is disabled by default on a fresh installation. No
+additional configuration is required.
+
+Automatic startup uses the XDG autostart launcher and the sidebar's saved
+docking settings. The checkbox can also disable an exact per-user copy
+of the packaged launcher created by KDE. Manage customized launchers in KDE
+System Settings.
 
 ## Build from source
 

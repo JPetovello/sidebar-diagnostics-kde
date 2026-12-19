@@ -1,7 +1,15 @@
 # v0.1.0 release candidate — not yet published
 
-- Private development checkpoint. N8 remains unresolved. Public release is on
-  HOLD pending independent engineering acceptance.
+- Initial public release candidate for Ubuntu 26.04 LTS,
+  KDE Plasma 6 and Wayland on amd64.
+- Native regression testing and functional acceptance completed
+  on physical hardware and a clean Kubuntu virtual machine.
+- Harden DEB payload permissions, ownership validation and
+  atomic release artifact staging.
+- Bound filesystem probe workers and reject obsolete results
+  after mount identity changes.
+
+- Built-in automatic startup control under Settings → About, disabled by default.
 
 - Audit M5/M6: filter Settings metric delegates and instantiate only active icon artwork; bound public IPv4 and manual GitHub replies, cancel disabled IP requests, and identify stale addresses.
 
@@ -34,7 +42,17 @@
 - Publish GPL-3.0-or-later licence, copyright, ArcadeRenegade credit and package metadata.
 - Embed full licence and notices in the DEB and source archive.
 - Generate release candidate DEB and filtered source tar.gz without development upgrade scripts.
-- Retain all WReX project history, settings and installed v0.0.34 package until upgrade testing.
+
+- Invalidate missing sensor readings on each poll instead of silently retaining a last-known reading as current.
+- Reset disk I/O baselines after counter/source failures, and GPU history on selected hardware changes.
+- Exclude unavailable and textual IPv4 readings from section graph selection.
+- Added grouped graph regression cases for stale readings and IPv4-only graphs.
+
+- v0.1.0 visualization candidate: Standard capacity/utilization bars by default;
+  per-section Line graph and None remain selectable. Disk history uses read/write
+  rates, never static capacity; all optional histories identify their sensor and
+  units. Network and disk transfer speeds use MB/s with small-rate scaling.
+  RAM exposes page cache and swap usage when the Linux kernel provides them.
 
 # v0.0.36 — Consistent Settings tab icons
 
@@ -255,16 +273,3 @@
 - Preserve dark Settings tabs, bundled icon rendering, monitoring, reserved workspace, and taskbar clearance without modification.
 
 Requires a new build and live test on WReX. Settings size applies only to the configuration window—not the docked sidebar.
-
-### v0.1.0 candidate — audit Stage 2 (not installed or released)
-- Invalidate missing sensor readings on each poll instead of silently retaining a last-known reading as current.
-- Reset disk I/O baselines after counter/source failures, and GPU history on selected hardware changes.
-- Exclude unavailable and textual IPv4 readings from section graph selection.
-- Added grouped graph regression cases for stale readings and IPv4-only graphs.
-- Live KDE/Wayland acceptance and remote-mount blocking assessment are still pending.
-
-- v0.1.0 visualization candidate: Standard capacity/utilization bars by default;
-  per-section Line graph and None remain selectable. Disk history uses read/write
-  rates, never static capacity; all optional histories identify their sensor and
-  units. Network and disk transfer speeds use MB/s with small-rate scaling.
-  RAM exposes page cache and swap usage when the Linux kernel provides them.

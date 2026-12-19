@@ -1,3 +1,4 @@
+#include "AutostartController.h"
 #include "DockController.h"
 #include "DriveProbe.h"
 #include "ExternalIp.h"
@@ -177,7 +178,9 @@ int main(int argc, char *argv[])
     };
     QObject::connect(&preferences, &MonitoringPreferences::changed,
                      &externalIp, updatePublicIp);
+    AutostartController autostart;
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("autostart"), &autostart);
     engine.rootContext()->setContextProperty(QStringLiteral("sensorsModel"), &sensors);
     engine.rootContext()->setContextProperty(QStringLiteral("cpuMetrics"), &cpuMetrics);
     engine.rootContext()->setContextProperty(QStringLiteral("memoryMetrics"), &memoryMetrics);

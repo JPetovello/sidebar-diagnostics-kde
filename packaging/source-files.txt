@@ -42,6 +42,8 @@ qml/Main.qml
 qml/MonitorSettingsWindow.qml
 qml/SectionIcon.qml
 src/AppearanceValues.h
+src/AutostartController.cpp
+src/AutostartController.h
 src/BoundedReply.h
 src/CpuTopology.cpp
 src/CpuTopology.h
@@ -74,6 +76,7 @@ src/UpdateChecker.cpp
 src/UpdateChecker.h
 src/main.cpp
 tests/AppearanceValuesTest.cpp
+tests/AutostartControllerTest.cpp
 tests/CpuTopologyTest.cpp
 tests/DockGeometryTest.cpp
 tests/DriveProbeTest.cpp

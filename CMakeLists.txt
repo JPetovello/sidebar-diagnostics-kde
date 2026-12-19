@@ -17,6 +17,8 @@ endif()
 
 qt_add_executable(sidebar-diagnostics-kde
     src/main.cpp
+    src/AutostartController.h
+    src/AutostartController.cpp
     src/ExternalLinks.h
     src/ExternalLinks.cpp
     src/CpuTopology.h
@@ -108,6 +110,12 @@ qt_add_resources(sidebar-diagnostics-kde "sidebar-app-icon"
         icons/app/icon-256.png
 )
 
+# Embed the packaged launcher as the exact reference for KDE-created copies.
+set(sidebar_desktop_entry packaging/io.github.jpetovello.SidebarDiagnostics.desktop)
+qt_add_resources(sidebar-diagnostics-kde "sidebar-desktop-entry"
+    PREFIX "/sidebar"
+    FILES ${sidebar_desktop_entry})
+
 # Install only the application, its KDE launcher and hicolor icons.
 # Historical WReX upgrade scripts, local configuration, and development
 # archives are deliberately NOT part of the installed DEB payload.
@@ -117,7 +125,7 @@ set(CMAKE_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS
     GROUP_READ GROUP_EXECUTE
     WORLD_READ WORLD_EXECUTE)
 install(TARGETS sidebar-diagnostics-kde RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-install(FILES packaging/io.github.jpetovello.SidebarDiagnostics.desktop
+install(FILES ${sidebar_desktop_entry}
         DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/applications")
 foreach(sidebar_icon_size IN ITEMS 16 24 32 48 64 128 256 512)
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/icons/app/icon-${sidebar_icon_size}.png"
@@ -129,6 +137,19 @@ include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 QUIET COMPONENTS Test)
     if(TARGET Qt6::Test)
+        qt_add_executable(autostart-controller-test tests/AutostartControllerTest.cpp
+            src/AutostartController.h src/AutostartController.cpp)
+        target_include_directories(autostart-controller-test PRIVATE src)
+        target_link_libraries(autostart-controller-test PRIVATE Qt6::Core Qt6::Test)
+        qt_add_resources(autostart-controller-test "autostart-test-qml"
+            PREFIX "/autostart-test"
+            FILES qml/MonitorSettingsWindow.qml)
+        qt_add_resources(autostart-controller-test "sidebar-desktop-entry"
+            PREFIX "/sidebar"
+            FILES ${sidebar_desktop_entry})
+        add_test(NAME autostart-controller-test COMMAND autostart-controller-test)
+        set_tests_properties(autostart-controller-test PROPERTIES
+            TIMEOUT 20 ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}")
         qt_add_executable(drive-probe-test tests/DriveProbeTest.cpp
             src/DriveProbe.h src/DriveProbe.cpp
             src/LocalSensors.h src/LocalSensors.cpp
