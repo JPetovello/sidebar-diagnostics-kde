@@ -1,0 +1,98 @@
+name: Source Quality and Packaging
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-quality:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install analysis tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cppcheck shellcheck python3
+
+      - name: Report tool versions
+        run: |
+          cppcheck --version
+          shellcheck --version
+          python3 --version
+
+      - name: C++ static analysis
+        run: |
+          cppcheck \
+            --std=c++20 \
+            --enable=warning,performance,portability \
+            --error-exitcode=1 \
+            -I src \
+            src/
+
+      - name: Shell script analysis
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files -z '*.sh' |
+            xargs -0 -r shellcheck
+
+      - name: DEB payload regression tests
+        if: ${{ !cancelled() }}
+        run: python3 tests/test_deb_payload.py -v
+
+      - name: Release staging regression tests
+        if: ${{ !cancelled() }}
+        run: python3 tests/test_release_staging.py -v
+
+  clang-tidy:
+    name: Clang-Tidy C++ analysis
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config clang-tidy \
+            qt6-base-dev qt6-declarative-dev \
+            liblayershellqtinterface-dev
+
+      - name: Configure and build
+        run: |
+          cmake -S . -B build/tidy -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_TESTING=ON \
+            -DSIDEBAR_REQUIRE_LAYER_SHELL=ON \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build build/tidy --parallel 2
+
+      - name: Analyse production C++ source
+        shell: bash
+        run: |
+          set -euo pipefail
+          clang-tidy --version
+          git ls-files -z 'src/*.cpp' |
+            xargs -0 -r -n 1 clang-tidy \
+              -p build/tidy \
+              --checks='clang-analyzer-*,bugprone-*' \
+              --warnings-as-errors='*'

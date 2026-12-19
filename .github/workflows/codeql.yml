@@ -1,0 +1,57 @@
+name: CodeQL Security Analysis
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '30 10 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  analyse:
+    if: ${{ github.event.repository.private == false }}
+    name: CodeQL C++ analysis
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            qt6-base-dev qt6-declarative-dev \
+            liblayershellqtinterface-dev
+
+      - name: Initialise CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          languages: cpp
+          build-mode: manual
+          tools: linked
+          queries: security-extended
+
+      - name: Build application
+        run: |
+          cmake -S . -B build/codeql -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_TESTING=OFF \
+            -DSIDEBAR_REQUIRE_LAYER_SHELL=ON
+          cmake --build build/codeql --parallel 2
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c

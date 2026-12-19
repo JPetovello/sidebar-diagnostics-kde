@@ -27,6 +27,8 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Qt and build dependencies
         run: |
@@ -52,6 +54,7 @@ jobs:
           cmake -S . -B build/ci -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
             -DBUILD_TESTING=ON \
+            -DSIDEBAR_REQUIRE_LAYER_SHELL=ON \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             "${flags[@]}" 2>&1 | tee build-configure.log
 
@@ -67,10 +70,10 @@ jobs:
           set -euo pipefail
           ctest --test-dir build/ci --show-only
           count="$(ctest --test-dir build/ci --show-only | sed -n 's/^Total Tests: //p')"
-          if [[ ! "$count" =~ ^[0-9]+$ ]] || (( count < 8 )); then
-            echo "::error::Expected at least 8 CTest tests; found ${count:-none}"
+          if [[ ! "$count" =~ ^[0-9]+$ ]] || (( count < 17 )); then
+            echo "::error::Expected at least 17 CTest tests; found ${count:-none}"
             exit 1
           fi
 
       - name: Run all tests
-        run: ctest --test-dir build/ci --output-on-failure --parallel 2
+        run: ctest --test-dir build/ci --no-tests=error --output-on-failure --parallel 2
