@@ -87,9 +87,11 @@ Preferences are stored at the user's XDG configuration directory, normally
 The maintainer's guarded `packaging/build-release-wrex.sh` script, on WReX,
 creates a tested DEB and filtered source tar.gz without installation, sudo,
 or GitHub publication. Distribution packages are DEB-only; other Linux users
-can build from the source archive. Do not publish this release candidate
-before the independent second engineering audit, installed DEB upgrade and
-review of package artefacts. The DEB uses the owner-approved maintainer contact configured in CMake. To
+can build from the source archive. The initial public beta was released on
+December 19, 2026. Published packages are available from
+[GitHub Releases](https://github.com/JPetovello/sidebar-diagnostics-kde/releases).
+Future releases require appropriate engineering qualification, installed
+package testing and review of package artefacts. The DEB uses the owner-approved maintainer contact configured in CMake. To
 change the address, set `SIDEBAR_MAINTAINER_EMAIL` in the environment when
 running the release builder (or as a CMake cache variable when configuring manually).
 

@@ -1,6 +1,6 @@
-# v0.1.0 release candidate — not yet published
+# v0.1.0 — Initial public beta (2026-12-19)
 
-- Initial public release candidate for Ubuntu 26.04 LTS,
+- Initial public beta release for Ubuntu 26.04 LTS,
   KDE Plasma 6 and Wayland on amd64.
 - Native regression testing and functional acceptance completed
   on physical hardware and a clean Kubuntu virtual machine.
@@ -41,7 +41,7 @@
 - Use consistent dark Settings buttons regardless of Qt platform style.
 - Publish GPL-3.0-or-later licence, copyright, ArcadeRenegade credit and package metadata.
 - Embed full licence and notices in the DEB and source archive.
-- Generate release candidate DEB and filtered source tar.gz without development upgrade scripts.
+- Generate release DEB and filtered source tar.gz without development upgrade scripts.
 
 - Invalidate missing sensor readings on each poll instead of silently retaining a last-known reading as current.
 - Reset disk I/O baselines after counter/source failures, and GPU history on selected hardware changes.
