@@ -437,8 +437,7 @@ bool DriveProbe::start()
     m_fd = pipes[0];
     m_elapsed.start();
     m_timer = guardedTimer;
-    timer.release();
-    m_timer->probe = this;
+    timer.release()->probe = this;
     return true;
 }
 
