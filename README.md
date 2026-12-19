@@ -15,6 +15,10 @@ This initial beta has been tested on physical hardware and in a clean
 Kubuntu virtual machine. Hardware sensor availability varies by system.
 Not all hardware and monitor hot-plug configurations have been qualified.
 
+## Screenshot
+
+<img src="docs/screenshots/sidebar-diagnostics-preview.png" alt="Sidebar Diagnostics running on KDE Plasma" width="255">
+
 ## Features
 
 - CPU, RAM, GPU, mounted filesystem and network metrics, with standard
