@@ -104,8 +104,7 @@ private:
     void sampleNetwork(const QList<ProcParsing::NetworkCounters> &adapters,
                        const QHash<QString, QString> &ipv4,
                        const QHash<QString, int> &interfaceIds, qint64 now);
-    void sampleVolumeIo(const QString &mount, const QString &prefix,
-                        const QString &fullName, const QString &dev,
+    void sampleVolumeIo(const DriveStorage::Reading &reading, const QString &prefix,
                         const ProcParsing::DiskCounters &current, qint64 now);
     void put(const QString &id, const QString &category, const QString &label,
              const QString &display, bool available, std::optional<double> raw = std::nullopt,

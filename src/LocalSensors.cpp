@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace {
@@ -65,7 +66,7 @@ QString gpuNameFromSystem(const QString &devicePath)
     // Optional local distribution database. Avoid lspci and its synchronous
     // child termination path altogether. Keep the existing naming precedence
     // and persisted hardware-ID overrides. No bundled PCI database or network.
-    constexpr qint64 maxDatabaseBytes = 8 * 1024 * 1024;
+    constexpr qint64 maxDatabaseBytes = qint64{8} * 1024 * 1024;
     for (const QString &path : {QStringLiteral("/usr/share/misc/pci.ids"),
                                 QStringLiteral("/usr/share/hwdata/pci.ids"),
                                 QStringLiteral("/usr/share/pci.ids")}) {
@@ -76,7 +77,7 @@ QString gpuNameFromSystem(const QString &devicePath)
         names = GpuNaming::pciNames(bytes, vendor, device, subVendor, subDevice);
         if (!names.device.isEmpty() || !names.subsystem.isEmpty()) break;
     }
-    return GpuNaming::friendlyName(product, names.device, names.subsystem, vendor, device);
+    return GpuNaming::friendlyName(product, names);
 }
 
 // Current active amdgpu DPM level is marked by '*'. Do not take the maximum
@@ -123,7 +124,8 @@ LocalSensors::LocalSensors(QObject *parent) : QAbstractListModel(parent)
 
 int LocalSensors::rowCount(const QModelIndex &parent) const
 {
-    return parent.isValid() ? 0 : m_items.size();
+    // put() caps the number of rows at the int model API's limit.
+    return parent.isValid() ? 0 : static_cast<int>(m_items.size());
 }
 
 QVariant LocalSensors::data(const QModelIndex &index, int role) const
@@ -162,7 +164,11 @@ void LocalSensors::put(const QString &id, const QString &category, const QString
                        const QString &driveMount, const QString &driveLabel)
 {
     if (!m_ids.contains(id)) {
-        const int row = m_items.size();
+        const int row = rowCount();
+        if (row == std::numeric_limits<int>::max()) {
+            qWarning("Local sensor model reached its row limit");
+            return;
+        }
         beginInsertRows({}, row, row);
         Item item;
         item.id = id;
@@ -249,12 +255,12 @@ void LocalSensors::removeSensorRow(int row)
 
 void LocalSensors::pruneMissingNetworkSensors(const QStringList &activeAdapters)
 {
-    for (int row = m_items.size() - 1; row >= 0; --row) {
+    for (int row = rowCount() - 1; row >= 0; --row) {
         const QString id = m_items.at(row).id;
         if (!id.startsWith(QLatin1String("network."))) continue;
         // Interface names can themselves contain dots (e.g. VLAN links), so
         // strip only the final metric suffix (.rx, .tx, .ipv4).
-        const int lastDot = id.lastIndexOf(QLatin1Char('.'));
+        const qsizetype lastDot = id.lastIndexOf(QLatin1Char('.'));
         if (lastDot <= 8) continue;
         const QString adapter = id.mid(8, lastDot - 8);
         if (!activeAdapters.contains(adapter)) removeSensorRow(row);
@@ -267,7 +273,7 @@ void LocalSensors::pruneMissingNetworkSensors(const QStringList &activeAdapters)
 
 void LocalSensors::pruneMissingVolumeSensors(const QStringList &activeMounts)
 {
-    for (int row = m_items.size() - 1; row >= 0; --row) {
+    for (int row = rowCount() - 1; row >= 0; --row) {
         const auto &item = m_items.at(row);
         if (item.id.startsWith(QLatin1String("disk.volume."))
             && !activeMounts.contains(item.driveMount))
@@ -321,23 +327,25 @@ void LocalSensors::sampleMemory(const QByteArray &meminfo)
 {
     const auto mem = ProcParsing::memory(meminfo);
     if (mem.valid) {
+        constexpr double KiBPerGiB = 1024.0 * 1024.0;
         const double used = static_cast<double>(mem.totalKiB - mem.availableKiB);
-        const double percent = 100.0 * used / static_cast<double>(mem.totalKiB);
+        const double total = static_cast<double>(mem.totalKiB);
+        const double percent = 100.0 * used / total;
         put("memory.load", "RAM", "Memory used",
             QStringLiteral("%1 GiB / %2 GiB (%3%)")
-                .arg(used / (1024.0 * 1024.0), 0, 'f', 1)
-                .arg(mem.totalKiB / (1024.0 * 1024.0), 0, 'f', 1)
+                .arg(used / KiBPerGiB, 0, 'f', 1)
+                .arg(total / KiBPerGiB, 0, 'f', 1)
                 .arg(percent, 0, 'f', 1), true, percent);
-        const double availableGiB = mem.availableKiB / (1024.0 * 1024.0);
+        const double availableGiB = static_cast<double>(mem.availableKiB) / KiBPerGiB;
         put("memory.available", "RAM", "Available memory",
             fmt(availableGiB, " GiB"), true, availableGiB);
         if (mem.hasCache) {
-            const double cacheGiB = mem.cachedKiB / (1024.0 * 1024.0);
+            const double cacheGiB = static_cast<double>(mem.cachedKiB) / KiBPerGiB;
             put("memory.cached", "RAM", "Page cache", fmt(cacheGiB, " GiB"), true, cacheGiB);
         }
         if (mem.hasSwap && mem.swapTotalKiB > 0) {
-            const double swapTotalGiB = mem.swapTotalKiB / (1024.0 * 1024.0);
-            const double swapUsedGiB = (mem.swapTotalKiB - mem.swapFreeKiB) / (1024.0 * 1024.0);
+            const double swapTotalGiB = static_cast<double>(mem.swapTotalKiB) / KiBPerGiB;
+            const double swapUsedGiB = static_cast<double>(mem.swapTotalKiB - mem.swapFreeKiB) / KiBPerGiB;
             put("memory.swap", "RAM", "Swap used",
                 QStringLiteral("%1 / %2 GiB")
                     .arg(swapUsedGiB, 0, 'f', 1).arg(swapTotalGiB, 0, 'f', 1),
@@ -417,9 +425,9 @@ void LocalSensors::sampleNetwork(const QList<ProcParsing::NetworkCounters> &adap
             && m_previousInterfaceIds.value(name) == interfaceIds.value(name)) {
             const auto prior = m_previousNetwork.value(name);
             if (adapter.rxBytes >= prior.rxBytes && adapter.txBytes >= prior.txBytes) {
-                const double elapsedSeconds = (now - m_previousNetTime) / 1000.0;
-                const double rx = (adapter.rxBytes - prior.rxBytes) / 1024.0 / elapsedSeconds;
-                const double tx = (adapter.txBytes - prior.txBytes) / 1024.0 / elapsedSeconds;
+                const double elapsedSeconds = static_cast<double>(now - m_previousNetTime) / 1000.0;
+                const double rx = static_cast<double>(adapter.rxBytes - prior.rxBytes) / 1024.0 / elapsedSeconds;
+                const double tx = static_cast<double>(adapter.txBytes - prior.txBytes) / 1024.0 / elapsedSeconds;
                 put("network." + name + ".rx", category, "Download", RateUnits::formatKiBPerSecond(rx), true, rx);
                 put("network." + name + ".tx", category, "Upload", RateUnits::formatKiBPerSecond(tx), true, tx);
             } else {
@@ -842,7 +850,7 @@ void LocalSensors::sampleDrives(qint64 now)
         const auto &dev = reading.block;
         const auto current = dev.isEmpty() ? ProcParsing::DiskCounters{} :
             ProcParsing::diskCounters(readOnly(QStringLiteral("/sys/dev/block/") + dev + "/stat"));
-        sampleVolumeIo(mount, prefix, fullName, dev, current, now);
+        sampleVolumeIo(reading, prefix, current, now);
     }
     m_driveCapacityDirty.clear();
     if (volumes != m_driveVolumes) {
@@ -858,10 +866,10 @@ void LocalSensors::sampleDrives(qint64 now)
     pruneMissingVolumeSensors(active);
 }
 
-void LocalSensors::sampleVolumeIo(const QString &mount, const QString &prefix,
-                                  const QString &fullName, const QString &dev,
+void LocalSensors::sampleVolumeIo(const DriveStorage::Reading &reading, const QString &prefix,
                                   const ProcParsing::DiskCounters &current, qint64 now)
 {
+    const auto &mount = reading.mount;
     if (!current.valid) {
         m_previousVolumeIo.remove(mount);
         m_previousVolumeIoTime.remove(mount);
@@ -870,16 +878,16 @@ void LocalSensors::sampleVolumeIo(const QString &mount, const QString &prefix,
     }
     const auto previous = m_previousVolumeIo.value(mount);
     const qint64 prevTime = m_previousVolumeIoTime.value(mount, -1);
-    if (previous.valid && m_previousVolumeDevice.value(mount) == dev && now > prevTime
+    if (previous.valid && m_previousVolumeDevice.value(mount) == reading.block && now > prevTime
         && current.readSectors >= previous.readSectors
         && current.writeSectors >= previous.writeSectors) {
-        const double seconds = (now - prevTime) / 1000.0;
-        const double readRate = (current.readSectors - previous.readSectors) * 0.5 / seconds;
-        const double writeRate = (current.writeSectors - previous.writeSectors) * 0.5 / seconds;
-        put(prefix + "read", "Disk", "Read rate", RateUnits::formatKiBPerSecond(readRate), true, readRate, mount, fullName);
-        put(prefix + "write", "Disk", "Write rate", RateUnits::formatKiBPerSecond(writeRate), true, writeRate, mount, fullName);
+        const double seconds = static_cast<double>(now - prevTime) / 1000.0;
+        const double readRate = static_cast<double>(current.readSectors - previous.readSectors) * 0.5 / seconds;
+        const double writeRate = static_cast<double>(current.writeSectors - previous.writeSectors) * 0.5 / seconds;
+        put(prefix + "read", "Disk", "Read rate", RateUnits::formatKiBPerSecond(readRate), true, readRate, mount, reading.name);
+        put(prefix + "write", "Disk", "Write rate", RateUnits::formatKiBPerSecond(writeRate), true, writeRate, mount, reading.name);
     }
     m_previousVolumeIo.insert(mount, current);
     m_previousVolumeIoTime.insert(mount, now);
-    m_previousVolumeDevice.insert(mount, dev);
+    m_previousVolumeDevice.insert(mount, reading.block);
 }

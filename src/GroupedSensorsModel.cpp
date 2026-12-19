@@ -37,7 +37,7 @@ QString networkDevice(const QString &id)
 {
     if (!id.startsWith(QLatin1String("network."))) return {};
     const QString rest = id.mid(8);
-    const int dot = rest.lastIndexOf(QLatin1Char('.'));
+    const qsizetype dot = rest.lastIndexOf(QLatin1Char('.'));
     return dot > 0 ? rest.left(dot) : QString{};
 }
 
@@ -117,7 +117,8 @@ GroupedSensorsModel::GroupedSensorsModel(QAbstractItemModel *source,
 
 int GroupedSensorsModel::rowCount(const QModelIndex &parent) const
 {
-    return parent.isValid() ? 0 : m_groups.size();
+    // collectGroups() produces at most one row for each of the five categories.
+    return parent.isValid() ? 0 : static_cast<int>(m_groups.size());
 }
 
 QVariant GroupedSensorsModel::data(const QModelIndex &index, int role) const

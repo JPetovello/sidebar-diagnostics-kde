@@ -5,9 +5,9 @@
 #include <QHash>
 #include <QList>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
-#include <QTimer>
 #include <optional>
 #include <sys/types.h>
 #include <signal.h>
@@ -61,13 +61,14 @@ Q_SIGNALS:
     void failed();
 private:
     friend class DriveProbeTest;
+    class WorkerTimer;
     void poll();
     void closePipe();
     void abortScan();
     QString m_program;
     QStringList m_arguments;
     int m_timeoutMs;
-    QTimer m_timer;
+    QPointer<WorkerTimer> m_timer;
     QElapsedTimer m_elapsed;
     QByteArray m_reply;
     pid_t m_pid = -1;
@@ -76,4 +77,6 @@ private:
     bool m_timedOut = false;
     // Private test seam for a child whose termination is deferred by the kernel.
     int (*m_signal)(pid_t, int) = ::kill;
+    // Private test seam for timer setup allocation failure.
+    WorkerTimer *(*m_createTimer)(QObject *) = nullptr;
 };

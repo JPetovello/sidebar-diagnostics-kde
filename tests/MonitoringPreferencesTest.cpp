@@ -178,6 +178,8 @@ void MonitoringPreferencesTest::driveSelectionsPersistIndependently()
     loaded.setDiscoveredDrives({QStringLiteral("/"), home});
     QVERIFY(loaded.shouldShow(sensor, "Disk")); // selection survives remount
     QVERIFY(!loaded.shouldShow("disk.volume.not-a-valid.mount", "Disk"));
+    QVERIFY(!loaded.shouldShow("disk.volume.no-metric", "Disk"));
+    QVERIFY(!loaded.shouldShow("disk.volume..usage", "Disk"));
 }
 
 void MonitoringPreferencesTest::temperatureSelectionsAreIndependent()

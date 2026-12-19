@@ -8,8 +8,6 @@ PciNames pciNames(const QByteArray &database, const QString &vendorId,
                   const QString &deviceId, const QString &subVendorId,
                   const QString &subDeviceId);
 
-// pciDeviceName may contain a marketing-family list; subsystemName may identify an exact SKU.
-QString friendlyName(const QString &productName, const QString &pciDeviceName,
-                     const QString &subsystemName, const QString &vendorId,
-                     const QString &deviceId);
+// The PCI device name may contain a marketing-family list. The subsystem may identify an exact SKU.
+QString friendlyName(const QString &productName, const PciNames &names);
 } // namespace GpuNaming

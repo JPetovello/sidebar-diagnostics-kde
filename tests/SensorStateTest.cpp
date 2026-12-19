@@ -53,6 +53,18 @@ private slots:
         QVERIFY(available(s,"memory.load")); QCOMPARE(role(s,"memory.load",LocalSensors::CurrentValueRole).toDouble(),75.0);
         QVERIFY(!available(s,"memory.cached")); QVERIFY(!available(s,"memory.swap"));
     }
+    void memoryUnitsAndPreciseSwapDelta() {
+        LocalSensors s; s.m_timer.stop();
+        begin(s);
+        s.sampleMemory("MemTotal: 8388608 kB\nMemAvailable: 2621440 kB\nCached: 1310720 kB\n"
+                       "SwapTotal: 9007199254740993 kB\nSwapFree: 9007199254740992 kB\n");
+        end(s);
+        QCOMPARE(role(s, "memory.load", LocalSensors::DisplayRole).toString(),
+                 QStringLiteral("5.5 GiB / 8.0 GiB (68.8%)"));
+        QCOMPARE(role(s, "memory.available", LocalSensors::CurrentValueRole).toDouble(), 2.5);
+        QCOMPARE(role(s, "memory.cached", LocalSensors::CurrentValueRole).toDouble(), 1.25);
+        QCOMPARE(role(s, "memory.swap", LocalSensors::CurrentValueRole).toDouble(), 1.0 / (1024 * 1024));
+    }
     void networkAddressAndReplacement() {
         LocalSensors s; s.m_timer.stop();
         auto tick = [&](quint64 rx, int index, const QString &address, qint64 now) {
@@ -72,8 +84,12 @@ private slots:
     }
     void diskCounterFailureAndReplacement() {
         LocalSensors s; s.m_timer.stop();
+        DriveStorage::Reading reading;
+        reading.mount = "/";
+        reading.name = "Root filesystem";
         auto tick = [&](const QString &dev, ProcParsing::DiskCounters c, qint64 now) {
-            begin(s); s.sampleVolumeIo("/","disk.","Root filesystem",dev,c,now); end(s);
+            reading.block = dev;
+            begin(s); s.sampleVolumeIo(reading,"disk.",c,now); end(s);
         };
         tick("8:1",{100,100,true},1000); QVERIFY(!available(s,"disk.read"));
         tick("8:1",{102,104,true},2000); QCOMPARE(role(s,"disk.read",LocalSensors::CurrentValueRole).toDouble(),1.0);
@@ -83,6 +99,39 @@ private slots:
         tick("8:2",{500,500,true},6000); QVERIFY(!available(s,"disk.read"));
         tick("8:2",{504,504,true},7000); QCOMPARE(history(s,"disk.read"),1);
         tick("8:2",{1,1,true},8000); QVERIFY(!available(s,"disk.read"));
+    }
+    void preciseRateDeltasAndRowRemoval() {
+        LocalSensors s; s.m_timer.stop();
+        constexpr quint64 baseline = quint64{1} << 54;
+        const QHash<QString, int> ids{{"eth.test", 7}, {"eth.keep", 8}};
+        s.sampleNetwork({{"eth.test", baseline, baseline}, {"eth.keep", 1024, 2048}},
+                        {{"eth.test", "192.0.2.1"}}, ids, 1000);
+        s.sampleNetwork({{"eth.test", baseline + 1, baseline + 3},
+                         {"eth.keep", 1024, 2048}}, {}, ids, 1250);
+        QCOMPARE(role(s, "network.eth.test.rx", LocalSensors::CurrentValueRole).toDouble(), 1.0 / 256);
+        QCOMPARE(role(s, "network.eth.test.tx", LocalSensors::CurrentValueRole).toDouble(), 3.0 / 256);
+
+        DriveStorage::Reading reading;
+        reading.mount = "/media/test";
+        reading.name = "Test volume";
+        reading.block = "8:1";
+        s.sampleVolumeIo(reading, "disk.volume.fixture.", {baseline, baseline, true}, 1000);
+        s.sampleVolumeIo(reading, "disk.volume.fixture.", {baseline + 1, baseline + 3, true}, 1250);
+        QCOMPARE(role(s, "disk.volume.fixture.read", LocalSensors::CurrentValueRole).toDouble(), 2.0);
+        QCOMPARE(role(s, "disk.volume.fixture.write", LocalSensors::CurrentValueRole).toDouble(), 6.0);
+        QCOMPARE(role(s, "disk.volume.fixture.read", LocalSensors::DriveMountRole).toString(), reading.mount);
+        QCOMPARE(role(s, "disk.volume.fixture.read", LocalSensors::DriveLabelRole).toString(), reading.name);
+
+        const int rowsBeforeRemoval = s.rowCount();
+        s.pruneMissingNetworkSensors({"eth.keep"});
+        QVERIFY(!s.m_ids.contains("network.eth.test.rx"));
+        QCOMPARE(role(s, "network.eth.keep.rx", LocalSensors::SensorIdRole).toString(),
+                 QStringLiteral("network.eth.keep.rx"));
+        QCOMPARE(role(s, "disk.volume.fixture.read", LocalSensors::CurrentValueRole).toDouble(), 2.0);
+        s.pruneMissingVolumeSensors({});
+        QVERIFY(!s.m_ids.contains("disk.volume.fixture.read"));
+        QCOMPARE(s.rowCount(), rowsBeforeRemoval - 5);
+        QCOMPARE(s.rowCount(s.index(0, 0)), 0);
     }
     void independentGpuTemperature() {
         QTemporaryDir temp; QVERIFY(temp.isValid());

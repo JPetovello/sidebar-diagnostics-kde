@@ -11,6 +11,8 @@
 #include <limits>
 
 namespace {
+constexpr int MaxCpuId = 65535;
+
 QString readValue(const QString &path)
 {
     QFile file(path);
@@ -38,7 +40,7 @@ QSet<int> parseCpuList(const QString &text)
         const int last = m.captured(2).isEmpty() ? first : m.captured(2).toInt(&endOk);
         if (m.captured(2).isEmpty()) endOk = true;
         // Bounded parsing; don't allocate an enormous list from malformed input.
-        if (!startOk || !endOk || first < 0 || last < first || last > 65535) continue;
+        if (!startOk || !endOk || first < 0 || last < first || last > MaxCpuId) continue;
         for (int cpu = first; cpu <= last; ++cpu) result.insert(cpu);
     }
     return result;
@@ -70,7 +72,7 @@ CpuTopology CpuTopology::detect(const QString &cpuInfoPath, const QString &sysCp
     for (const auto &block : blocks) {
         QMap<QString, QString> fields;
         for (const auto &line : block.split(QLatin1Char('\n'))) {
-            const int colon = line.indexOf(QLatin1Char(':'));
+            const qsizetype colon = line.indexOf(QLatin1Char(':'));
             if (colon >= 0) fields.insert(line.left(colon).trimmed(), line.mid(colon + 1).trimmed());
         }
         if (result.model == QLatin1String("Processor")) {
@@ -91,7 +93,7 @@ CpuTopology CpuTopology::detect(const QString &cpuInfoPath, const QString &sysCp
         }
         bool ok = false;
         const int id = fields.value(QStringLiteral("processor")).toInt(&ok);
-        if (ok && id >= 0 && id <= 65535) {
+        if (ok && id >= 0 && id <= MaxCpuId) {
             ProcEntry entry;
             entry.package = fields.value(QStringLiteral("physical id")).toInt(&ok);
             if (!ok) entry.package = -1;
@@ -107,7 +109,9 @@ CpuTopology CpuTopology::detect(const QString &cpuInfoPath, const QString &sysCp
         for (const auto &dir : dirs) {
             const auto match = cpuDir.match(dir);
             if (!match.hasMatch()) continue;
-            const int cpu = match.captured(1).toInt();
+            bool ok = false;
+            const int cpu = match.captured(1).toInt(&ok);
+            if (!ok || cpu < 0 || cpu > MaxCpuId) continue;
             if (readValue(sysCpuRoot + QLatin1Char('/') + dir + QStringLiteral("/online"))
                 != QLatin1String("0")) online.insert(cpu);
         }
@@ -118,7 +122,8 @@ CpuTopology CpuTopology::detect(const QString &cpuInfoPath, const QString &sysCp
     }
     QList<int> ids = online.values();
     std::sort(ids.begin(), ids.end());
-    result.logicalProcessors = ids.size();
+    // Every source bounds IDs to [0, MaxCpuId], so the distinct count fits int.
+    result.logicalProcessors = static_cast<int>(ids.size());
     QMap<QString, int> threadsByCore;
     QSet<int> packages;
     bool complete = !ids.isEmpty();
@@ -139,8 +144,8 @@ CpuTopology CpuTopology::detect(const QString &cpuInfoPath, const QString &sysCp
         ++threadsByCore[key];
     }
     if (complete && !threadsByCore.isEmpty()) {
-        result.physicalCores = threadsByCore.size();
-        result.packages = packages.size();
+        result.physicalCores = static_cast<int>(threadsByCore.size());
+        result.packages = static_cast<int>(packages.size());
         result.minimumThreadsPerCore = std::numeric_limits<int>::max();
         for (auto it = threadsByCore.cbegin(); it != threadsByCore.cend(); ++it) {
             result.minimumThreadsPerCore = std::min(result.minimumThreadsPerCore, it.value());

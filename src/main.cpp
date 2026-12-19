@@ -31,10 +31,10 @@ int main(int argc, char *argv[])
 {
     // Private, headless helper mode. No QML, preferences, network or Wayland
     // connection is created before the potentially blocking filesystem scan.
-    if (argc >= 2 && (!std::strcmp(argv[1], DriveStorage::ProbeArgument)
-                   || !std::strcmp(argv[1], DriveStorage::LegacyProbeArgument))) {
+    if (argc >= 2 && (std::strcmp(argv[1], DriveStorage::ProbeArgument) == 0
+                   || std::strcmp(argv[1], DriveStorage::LegacyProbeArgument) == 0)) {
         // A running older GUI must not consume a newer incompatible reply.
-        if (argc != 4 || std::strcmp(argv[1], DriveStorage::ProbeArgument)) return 2;
+        if (argc != 4 || std::strcmp(argv[1], DriveStorage::ProbeArgument) != 0) return 2;
         QCoreApplication app(argc, argv);
         // Spawned helpers inherit the locked open-file description. Direct
         // invocation (e.g. CTest) must obtain one of the same global slots.

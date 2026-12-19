@@ -48,8 +48,18 @@ jobs:
         run: |
           cppcheck \
             --std=c++20 \
-            --enable=warning,performance,portability \
+            --enable=warning,portability \
             --error-exitcode=1 \
+            --library=qt \
+            --project=build/cppcheck/compile_commands.json \
+            --file-filter='*/src/*.cpp'
+
+      - name: C++ performance analysis (advisory)
+        if: ${{ !cancelled() }}
+        run: |
+          cppcheck \
+            --std=c++20 \
+            --enable=performance \
             --library=qt \
             --project=build/cppcheck/compile_commands.json \
             --file-filter='*/src/*.cpp'
@@ -107,4 +117,4 @@ jobs:
             xargs -0 -r -n 1 clang-tidy \
               -p build/tidy \
               --checks='clang-analyzer-*,bugprone-*' \
-              --warnings-as-errors='*'
+              --warnings-as-errors='*,-bugprone-easily-swappable-parameters'

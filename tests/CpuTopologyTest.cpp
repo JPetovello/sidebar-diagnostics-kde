@@ -32,6 +32,7 @@ private Q_SLOTS:
     void twentyFourCoresFortyEightThreads();
     void doesNotInventPhysicalCores();
     void sparseLogicalProcessorIds();
+    void directoryFallbackRejectsInvalidCpuIds();
 };
 
 void CpuTopologyTest::amdSixteenCoresThirtyTwoThreads()
@@ -128,6 +129,23 @@ void CpuTopologyTest::sparseLogicalProcessorIds()
     QCOMPARE(cpu.physicalCores, 2);
     QCOMPARE(cpu.minimumThreadsPerCore, 1);
     QCOMPARE(cpu.maximumThreadsPerCore, 2);
+}
+
+void CpuTopologyTest::directoryFallbackRejectsInvalidCpuIds()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString sys = dir.filePath(QStringLiteral("sys"));
+    writeCpu(sys, 65535, 3, 2);
+    writeCpu(sys, 65536, 4, 3);
+    QVERIFY(QDir().mkpath(sys + QStringLiteral("/cpu99999999999999999999")));
+
+    const auto cpu = CpuTopology::detect(dir.filePath(QStringLiteral("cpuinfo")), sys);
+    QCOMPARE(cpu.logicalProcessorIds, QStringList{QStringLiteral("65535")});
+    QCOMPARE(cpu.logicalProcessors, 1);
+    QCOMPARE(cpu.physicalCores, 1);
+    QCOMPARE(cpu.packages, 1);
+    QCOMPARE(cpu.threadsDescription(), QStringLiteral("1"));
 }
 
 QTEST_GUILESS_MAIN(CpuTopologyTest)

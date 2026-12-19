@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <csignal>
+#include <memory>
+#include <new>
 #include <unistd.h>
 
 namespace {
@@ -72,6 +74,9 @@ private Q_SLOTS:
     void timeoutAndRecovery();
     void excessiveReplyIsRejected();
     void destructionDoesNotWait();
+    void detachedWorkerIsReapedAfterExit();
+    void failureHandlerCanDestroyProbe();
+    void timerAllocationFailureCanRetry();
     void realHelperScan();
     void sensorModelContinuesDuringBlockedScan();
 };
@@ -479,6 +484,52 @@ void DriveProbeTest::destructionDoesNotWait()
     }
     QVERIFY(timer.elapsed() < 1000);
     QTRY_VERIFY_WITH_TIMEOUT(::kill(child, 0) == -1 && errno == ESRCH, 2500);
+}
+
+void DriveProbeTest::detachedWorkerIsReapedAfterExit()
+{
+    pid_t child = -1;
+    {
+        DriveProbe probe(QCoreApplication::applicationFilePath(), {"--fixture-delay"});
+        // Let the worker exit on its own after the controller is gone.
+        probe.m_signal = [](pid_t, int) { return 0; };
+        QVERIFY(probe.start());
+        child = probe.m_pid;
+    }
+    // Signal 0 checks whether the PID exists without itself reaping the child.
+    QTRY_VERIFY_WITH_TIMEOUT(::kill(child, 0) == -1 && errno == ESRCH, 2500);
+}
+
+void DriveProbeTest::failureHandlerCanDestroyProbe()
+{
+    auto probe = std::make_unique<DriveProbe>(QCoreApplication::applicationFilePath(),
+                                            QStringList{"--fixture-hang"}, 100);
+    connect(probe.get(), &DriveProbe::failed, this, [&probe] { probe.reset(); });
+    QVERIFY(probe->start());
+    const pid_t child = probe->m_pid;
+    QTRY_VERIFY_WITH_TIMEOUT(!probe, 2500);
+    QTRY_VERIFY_WITH_TIMEOUT(::kill(child, 0) == -1 && errno == ESRCH, 2500);
+}
+
+void DriveProbeTest::timerAllocationFailureCanRetry()
+{
+    DriveProbe probe(QCoreApplication::applicationFilePath(), {"--fixture-fast"});
+    QSignalSpy completed(&probe, &DriveProbe::completed), failed(&probe, &DriveProbe::failed);
+    probe.m_createTimer = [](QObject *) -> DriveProbe::WorkerTimer * { throw std::bad_alloc(); };
+    QVERIFY(!probe.start());
+    QCOMPARE(failed.size(), 1);
+    QVERIFY(!probe.busy());
+    QCOMPARE(probe.m_fd, -1);
+    std::array<int, DriveStorage::MaxWorkers> slotFds{};
+    for (auto &fd : slotFds) fd = DriveStorage::acquireWorkerSlot();
+    const bool allSlotsAvailable = std::all_of(slotFds.begin(), slotFds.end(), [](int fd) { return fd >= 0; });
+    for (const int fd : slotFds) if (fd >= 0) ::close(fd);
+    QVERIFY(allSlotsAvailable);
+
+    probe.m_createTimer = nullptr;
+    QVERIFY(probe.start());
+    QTRY_COMPARE_WITH_TIMEOUT(completed.size(), 1, 2500);
+    QCOMPARE(failed.size(), 1);
 }
 
 void DriveProbeTest::realHelperScan()

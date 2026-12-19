@@ -12,8 +12,8 @@ QString normalized(const QString &source)
 
 QString modelInBrackets(const QString &source)
 {
-    const int start = source.lastIndexOf(QLatin1Char('['));
-    const int end = source.lastIndexOf(QLatin1Char(']'));
+    const qsizetype start = source.lastIndexOf(QLatin1Char('['));
+    const qsizetype end = source.lastIndexOf(QLatin1Char(']'));
     if (start < 0 || end <= start) return {};
     const QString enclosed = source.mid(start + 1, end - start - 1).simplified();
     if (enclosed.size() < 5 || enclosed.contains(QLatin1Char('/'))) return {};
@@ -74,17 +74,13 @@ PciNames pciNames(const QByteArray &database, const QString &vendorId,
     return result;
 }
 
-QString friendlyName(const QString &productName, const QString &pciDeviceName,
-                     const QString &subsystemName, const QString &vendorId,
-                     const QString &deviceId)
+QString friendlyName(const QString &productName, const PciNames &names)
 {
-    Q_UNUSED(vendorId)
-    Q_UNUSED(deviceId)
     // Prefer precise board/driver descriptions; never infer a SKU from PCI
     // primary ID or from the presence of an unqualified architecture name.
-    const QString subsystem = normalized(subsystemName);
+    const QString subsystem = normalized(names.subsystem);
     const QString product = normalized(productName);
-    const QString pci = normalized(pciDeviceName);
+    const QString pci = normalized(names.device);
     for (const QString &candidate : {subsystem, product, pci}) {
         const QString bracket = modelInBrackets(candidate);
         if (!bracket.isEmpty()) return bracket;

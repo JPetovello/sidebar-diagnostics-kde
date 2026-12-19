@@ -8,12 +8,16 @@
 #include <QSet>
 #include <QStorageInfo>
 #include <QCoreApplication>
+#include <QThread>
+#include <QTimer>
 #include <sys/file.h>
 #include <algorithm>
 #include <cmath>
 #include <cerrno>
 #include <csignal>
 #include <fcntl.h>
+#include <memory>
+#include <new>
 #include <spawn.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -49,10 +53,10 @@ std::optional<QByteArray> readMountInfo()
 {
     QFile file(QStringLiteral("/proc/self/mountinfo"));
     if (!file.open(QIODevice::ReadOnly)) return std::nullopt;
-    constexpr qsizetype limit = 4 * 1024 * 1024;
+    constexpr qsizetype limit = qsizetype{4} * 1024 * 1024;
     QByteArray bytes;
     while (true) {
-        const auto chunk = file.read(64 * 1024);
+        const auto chunk = file.read(qint64{64} * 1024);
         if (file.error() != QFileDevice::NoError) return std::nullopt;
         if (chunk.isEmpty()) break;
         if (bytes.size() + chunk.size() > limit) return std::nullopt;
@@ -313,35 +317,47 @@ std::optional<Snapshot> decode(const QByteArray &bytes)
 }
 }
 
+class DriveProbe::WorkerTimer final : public QTimer
+{
+public:
+    explicit WorkerTimer(QObject *parent) : QTimer(parent)
+    {
+        connect(this, &QTimer::timeout, this, [this] {
+            if (probe) {
+                probe->poll();
+            } else if (detachedPid >= 0) {
+                const auto done = detachedPid == 0 ? 0 : ::waitpid(detachedPid, nullptr, WNOHANG);
+                if (done == detachedPid || (done < 0 && errno == ECHILD)) {
+                    stop();
+                    deleteLater();
+                }
+            }
+        });
+    }
+
+    DriveProbe *probe = nullptr;
+    pid_t detachedPid = -1; // -1 during setup, 0 if already reaped on detachment.
+};
+
 DriveProbe::DriveProbe(QString program, QStringList arguments, int timeoutMs, QObject *parent)
     : QObject(parent), m_program(std::move(program)), m_arguments(std::move(arguments)),
       m_timeoutMs(timeoutMs)
 {
-    m_timer.setInterval(100);
-    connect(&m_timer, &QTimer::timeout, this, &DriveProbe::poll);
 }
 
 DriveProbe::~DriveProbe()
 {
-    m_timer.stop();
     closePipe();
     if (m_pid > 0) {
         m_signal(m_pid, SIGKILL);
         // Never wait for a blocked kernel filesystem operation during shutdown.
         const pid_t pid = m_pid;
         const pid_t result = ::waitpid(pid, nullptr, WNOHANG);
-        // If the controller dies before the application, continue reaping from
-        // an app-owned timer. At process exit the kernel adopts any survivor.
-        if ((result == 0 || (result < 0 && errno == EINTR)) && QCoreApplication::instance()
-            && !QCoreApplication::closingDown()) {
-            auto *reaper = new QTimer(QCoreApplication::instance());
-            QObject::connect(reaper, &QTimer::timeout, reaper, [reaper, pid] {
-                const auto done = ::waitpid(pid, nullptr, WNOHANG);
-                if (done == pid || (done < 0 && errno == ECHILD)) {
-                    reaper->stop(); reaper->deleteLater();
-                }
-            });
-            reaper->start(100);
+        // The running application-owned timer can reap this child without
+        // allocating or blocking here. At process exit the kernel adopts survivors.
+        if (m_timer) {
+            m_timer->probe = nullptr;
+            m_timer->detachedPid = (result == 0 || (result < 0 && errno == EINTR)) ? pid : 0;
         }
     }
 }
@@ -364,6 +380,33 @@ bool DriveProbe::start()
     }
     if (lock < 0) return false; // shared worker limit, retry on a later tick
     struct LockCloser { int fd; ~LockCloser() { ::close(fd); } } closer{lock};
+    auto *app = QCoreApplication::instance();
+    if (!app || QCoreApplication::closingDown() || QThread::currentThread() != app->thread()
+        || thread() != app->thread()) {
+        Q_EMIT failed();
+        return false;
+    }
+    std::unique_ptr<WorkerTimer> timer;
+    QPointer<WorkerTimer> guardedTimer;
+    std::vector<QByteArray> strings;
+    std::vector<char *> argv;
+    try {
+        // Prepare polling and detached reaping before any child or pipe exists.
+        timer.reset(m_createTimer ? m_createTimer(app) : new WorkerTimer(app));
+        guardedTimer = timer.get();
+        timer->start(100);
+        strings.push_back(QFile::encodeName(m_program));
+        for (const auto &arg : m_arguments) strings.push_back(arg.toLocal8Bit());
+        for (auto &str : strings) argv.push_back(str.data());
+        argv.push_back(nullptr);
+    } catch (const std::bad_alloc &) {
+        Q_EMIT failed();
+        return false;
+    }
+    if (!timer->isActive()) {
+        Q_EMIT failed();
+        return false;
+    }
     int pipes[2];
     if (::pipe2(pipes, O_CLOEXEC) != 0) { Q_EMIT failed(); return false; }
     // Ensure file actions work even if launched with closed standard fds.
@@ -385,11 +428,6 @@ bool DriveProbe::start()
     if (!rc) rc = ::posix_spawn_file_actions_addclose(&actions, pipes[0]);
     if (!rc) rc = ::posix_spawn_file_actions_addclose(&actions, pipes[1]);
     if (!rc) rc = ::posix_spawn_file_actions_adddup2(&actions, lock, DriveStorage::WorkerLockFd);
-    std::vector<QByteArray> strings{QFile::encodeName(m_program)};
-    for (const auto &arg : m_arguments) strings.push_back(arg.toLocal8Bit());
-    std::vector<char *> argv;
-    for (auto &str : strings) argv.push_back(str.data());
-    argv.push_back(nullptr);
     pid_t child = -1;
     if (!rc) rc = ::posix_spawn(&child, strings[0].constData(), &actions, nullptr, argv.data(), environ);
     ::posix_spawn_file_actions_destroy(&actions);
@@ -398,7 +436,9 @@ bool DriveProbe::start()
     m_pid = child;
     m_fd = pipes[0];
     m_elapsed.start();
-    m_timer.start(100);
+    m_timer = guardedTimer;
+    timer.release();
+    m_timer->probe = this;
     return true;
 }
 
@@ -409,12 +449,12 @@ void DriveProbe::abortScan()
     closePipe();
     m_reply.clear();
     if (m_pid > 0) m_signal(m_pid, SIGKILL);
-    m_timer.start(1000); // A D-state child may take arbitrarily long to exit.
-    Q_EMIT failed();
+    m_timer->start(1000); // A D-state child may take arbitrarily long to exit.
 }
 
 void DriveProbe::poll()
 {
+    const bool wasAborted = m_aborted;
     if (m_fd >= 0) {
         char buffer[8192];
         while (true) {
@@ -435,12 +475,14 @@ void DriveProbe::poll()
             m_timedOut = true;
             abortScan();
         }
+        if (!wasAborted && m_aborted) Q_EMIT failed();
         return;
     }
     // If the child exited between read and waitpid, drain the remaining bytes
     // before delivering; no writer remains in our single-process protocol.
     const bool success = reaped == m_pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
     m_pid = -1;
+    bool drainFailed = false;
     if (!m_aborted && m_fd >= 0) {
         char buffer[8192];
         while (true) {
@@ -448,12 +490,20 @@ void DriveProbe::poll()
             if (count > 0 && m_reply.size() + count <= DriveStorage::MaxReplyBytes) m_reply.append(buffer, count);
             else if (count < 0 && errno == EINTR) continue;
             else if (count == 0) break;
-            else { m_aborted = true; Q_EMIT failed(); break; }
+            else { drainFailed = true; break; }
         }
     }
     closePipe();
-    m_timer.stop();
-    if (m_aborted) return;
-    if (success && m_elapsed.elapsed() < m_timeoutMs && !m_reply.isEmpty()) Q_EMIT completed(m_reply);
-    else Q_EMIT failed();
+    m_timer->stop();
+    m_timer->probe = nullptr;
+    m_timer->deleteLater();
+    m_timer.clear();
+    if (m_aborted) {
+        if (!wasAborted) Q_EMIT failed();
+        return;
+    }
+    if (!drainFailed && success && m_elapsed.elapsed() < m_timeoutMs && !m_reply.isEmpty())
+        Q_EMIT completed(m_reply);
+    else
+        Q_EMIT failed();
 }

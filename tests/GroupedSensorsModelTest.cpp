@@ -158,19 +158,20 @@ void GroupedSensorsModelTest::networkAdaptersAreSubsections()
     QVERIFY(temp.isValid());
     MonitoringPreferences prefs(temp.filePath(QStringLiteral("monitoring.ini")));
     prefs.setPublicIpVisible(false);
-    prefs.setDiscoveredAdapters({QStringLiteral("enp6s0"), QStringLiteral("docker0")},
-                                {QStringLiteral("enp6s0")});
+    prefs.setDiscoveredAdapters({QStringLiteral("enp6s0.100"), QStringLiteral("docker0")},
+                                {QStringLiteral("enp6s0.100")});
     ReadingsModel source;
-    source.assign({{"network.enp6s0.rx", "Network · enp6s0", "Download"},
-                   {"network.enp6s0.tx", "Network · enp6s0", "Upload"},
+    source.assign({{"network.enp6s0.100.rx", "Network · enp6s0.100", "Download"},
+                   {"network.enp6s0.100.tx", "Network · enp6s0.100", "Upload"},
                    {"network.docker0.rx", "Network · docker0", "Download"},
                    {"network.docker0.tx", "Network · docker0", "Upload"}});
     GroupedSensorsModel grouped(&source, &prefs);
     QCOMPARE(grouped.rowCount(), 1);
+    QCOMPARE(grouped.rowCount(grouped.index(0)), 0);
     QCOMPARE(readingsAt(grouped, 0).size(), 2); // virtual interface hidden by default
     const auto first = readingsAt(grouped, 0).at(0).toMap();
     const auto second = readingsAt(grouped, 0).at(1).toMap();
-    QCOMPARE(first.value(QStringLiteral("deviceHeader")).toString(), QStringLiteral("enp6s0"));
+    QCOMPARE(first.value(QStringLiteral("deviceHeader")).toString(), QStringLiteral("enp6s0.100"));
     QVERIFY(second.value(QStringLiteral("deviceHeader")).toString().isEmpty());
     prefs.setNetworkAdapterEnabled(QStringLiteral("docker0"), true);
     QTRY_COMPARE(readingsAt(grouped, 0).size(), 4);
@@ -178,7 +179,7 @@ void GroupedSensorsModelTest::networkAdaptersAreSubsections()
     QTRY_COMPARE(readingsAt(grouped, 0).size(), 3);
     QCOMPARE(readingsAt(grouped, 0).at(2).toMap().value(QStringLiteral("deviceHeader")).toString(),
              QStringLiteral("docker0")); // upload-only must still display the adapter label
-    prefs.setNetworkAdapterEnabled(QStringLiteral("enp6s0"), false);
+    prefs.setNetworkAdapterEnabled(QStringLiteral("enp6s0.100"), false);
     QTRY_COMPARE(readingsAt(grouped, 0).size(), 1);
 }
 

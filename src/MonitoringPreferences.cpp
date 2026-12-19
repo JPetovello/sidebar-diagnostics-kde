@@ -311,7 +311,7 @@ bool MonitoringPreferences::shouldShow(const QString &sensorId, const QString &c
         if (!categoryEnabled(QStringLiteral("Disk"))) return false;
         if (sensorId.startsWith(QLatin1String("disk.volume."))) {
             const QString remainder = sensorId.mid(12);
-            const int dot = remainder.lastIndexOf(QLatin1Char('.'));
+            const qsizetype dot = remainder.lastIndexOf(QLatin1Char('.'));
             if (dot <= 0) return false;
             const QString encoded = remainder.left(dot);
             const QByteArray mountBytes = QByteArray::fromBase64(encoded.toLatin1(),
@@ -331,7 +331,7 @@ bool MonitoringPreferences::shouldShow(const QString &sensorId, const QString &c
     if (!isNetwork) return metricEnabled(sensorId);
 
     const QString remaining = sensorId.mid(8); // after "network."
-    const int separator = remaining.lastIndexOf(QLatin1Char('.'));
+    const qsizetype separator = remaining.lastIndexOf(QLatin1Char('.'));
     if (separator < 1) return false;
     const QString device = remaining.left(separator);
     const QString kind = remaining.mid(separator + 1);
