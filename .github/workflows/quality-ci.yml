@@ -25,7 +25,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cppcheck shellcheck python3
+            cppcheck shellcheck python3 \
+            build-essential cmake ninja-build pkg-config \
+            qt6-base-dev qt6-declarative-dev \
+            liblayershellqtinterface-dev
 
       - name: Report tool versions
         run: |
@@ -33,14 +36,23 @@ jobs:
           shellcheck --version
           python3 --version
 
+      - name: Configure C++ analysis context
+        run: |
+          cmake -S . -B build/cppcheck -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DBUILD_TESTING=OFF \
+            -DSIDEBAR_REQUIRE_LAYER_SHELL=ON \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
       - name: C++ static analysis
         run: |
           cppcheck \
             --std=c++20 \
             --enable=warning,performance,portability \
             --error-exitcode=1 \
-            -I src \
-            src/
+            --library=qt \
+            --project=build/cppcheck/compile_commands.json \
+            --file-filter='*/src/*.cpp'
 
       - name: Shell script analysis
         if: ${{ !cancelled() }}
@@ -48,7 +60,7 @@ jobs:
         run: |
           set -euo pipefail
           git ls-files -z '*.sh' |
-            xargs -0 -r shellcheck
+            xargs -0 -r shellcheck -x
 
       - name: DEB payload regression tests
         if: ${{ !cancelled() }}
